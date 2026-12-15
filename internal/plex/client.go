@@ -45,7 +45,13 @@ type Client struct {
 	token   string
 	http    *http.Client
 	product string
+
+	// pageSize is how many items LibraryItems requests per page.
+	pageSize int
 }
+
+// defaultPageSize balances request count against response size when listing items.
+const defaultPageSize = 500
 
 // NewClient returns a client for the server at baseURL (for example
 // http://localhost:32400). token may be empty if the server allows
@@ -70,7 +76,7 @@ func NewClient(baseURL, token, userAgent string, httpClient *http.Client) (*Clie
 	if userAgent == "" {
 		userAgent = "plex-exporter"
 	}
-	return &Client{baseURL: u, token: token, http: &hc, product: userAgent}, nil
+	return &Client{baseURL: u, token: token, http: &hc, product: userAgent, pageSize: defaultPageSize}, nil
 }
 
 // maxRedirects matches net/http's default redirect limit.
@@ -151,11 +157,20 @@ func (c *Client) LibrarySections(ctx context.Context) ([]LibrarySection, error) 
 	return env.MediaContainer.Directory, nil
 }
 
-// LibraryItemCount returns how many items of plexType a library holds.
+// sectionPath returns the API path of a library section, plus an optional sub-path.
+func sectionPath(sectionKey, sub string) string {
+	return "/library/sections/" + url.PathEscape(sectionKey) + sub
+}
+
+// LibraryItemCount returns how many items of plexType a library holds,
+// optionally narrowed by Plex filters such as unwatched=1 or genre=<id>.
 // A plexType of 0 counts the library's top-level items. No item metadata is
 // transferred: the request asks for a page of size zero and reads the total.
-func (c *Client) LibraryItemCount(ctx context.Context, sectionKey string, plexType int) (int64, error) {
+func (c *Client) LibraryItemCount(ctx context.Context, sectionKey string, plexType int, filter url.Values) (int64, error) {
 	q := url.Values{}
+	for k, v := range filter {
+		q[k] = v
+	}
 	q.Set("X-Plex-Container-Start", "0")
 	q.Set("X-Plex-Container-Size", "0")
 	if plexType > 0 {
@@ -165,23 +180,114 @@ func (c *Client) LibraryItemCount(ctx context.Context, sectionKey string, plexTy
 		Size      *Int `json:"size"`
 		TotalSize *Int `json:"totalSize"`
 	}]
-	path := "/library/sections/" + url.PathEscape(sectionKey) + "/all"
+	path := sectionPath(sectionKey, "/all")
 	hdr, err := c.get(ctx, path, q, &env)
 	if err != nil {
 		return 0, err
 	}
-	if t := env.MediaContainer.TotalSize; t != nil {
-		return int64(*t), nil
-	}
-	if h := hdr.Get("X-Plex-Container-Total-Size"); h != "" {
-		if n, err := strconv.ParseInt(h, 10, 64); err == nil {
-			return n, nil
-		}
+	if n, ok := totalSize(env.MediaContainer.TotalSize, hdr); ok {
+		return n, nil
 	}
 	if s := env.MediaContainer.Size; s != nil {
 		return int64(*s), nil
 	}
 	return 0, fmt.Errorf("plex: %s returned no item count", path)
+}
+
+// totalSize reads a container's total item count from the body, falling back
+// to the X-Plex-Container-Total-Size header.
+func totalSize(body *Int, hdr http.Header) (int64, bool) {
+	if body != nil {
+		return int64(*body), true
+	}
+	if h := hdr.Get("X-Plex-Container-Total-Size"); h != "" {
+		if n, err := strconv.ParseInt(h, 10, 64); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// LatestAddedAt returns the Unix time the newest item of plexType was added to
+// a library, or 0 if the library has none.
+func (c *Client) LatestAddedAt(ctx context.Context, sectionKey string, plexType int) (int64, error) {
+	q := url.Values{}
+	q.Set("sort", "addedAt:desc")
+	q.Set("X-Plex-Container-Start", "0")
+	q.Set("X-Plex-Container-Size", "1")
+	if plexType > 0 {
+		q.Set("type", strconv.Itoa(plexType))
+	}
+	var env envelope[struct {
+		Metadata []struct {
+			AddedAt Int `json:"addedAt"`
+		} `json:"Metadata"`
+	}]
+	if _, err := c.get(ctx, sectionPath(sectionKey, "/all"), q, &env); err != nil {
+		return 0, err
+	}
+	if len(env.MediaContainer.Metadata) == 0 {
+		return 0, nil
+	}
+	return int64(env.MediaContainer.Metadata[0].AddedAt), nil
+}
+
+// LibraryCollections lists a library's collections with their sizes.
+func (c *Client) LibraryCollections(ctx context.Context, sectionKey string) ([]Collection, error) {
+	// Collections normally come back as Metadata; accept Directory too.
+	var env envelope[struct {
+		Metadata  []Collection `json:"Metadata"`
+		Directory []Collection `json:"Directory"`
+	}]
+	if _, err := c.get(ctx, sectionPath(sectionKey, "/collections"), nil, &env); err != nil {
+		return nil, err
+	}
+	return append(env.MediaContainer.Metadata, env.MediaContainer.Directory...), nil
+}
+
+// LibraryTags lists the values of a filterable tag, such as "genre", in a library.
+// Each tag's Key can be passed back as a filter to LibraryItemCount.
+func (c *Client) LibraryTags(ctx context.Context, sectionKey, tag string) ([]Tag, error) {
+	var env envelope[struct {
+		Directory []Tag `json:"Directory"`
+	}]
+	if _, err := c.get(ctx, sectionPath(sectionKey, "/"+url.PathEscape(tag)), nil, &env); err != nil {
+		return nil, err
+	}
+	return env.MediaContainer.Directory, nil
+}
+
+// LibraryItems lists every item of plexType in a library, a page at a time,
+// calling fn with each page. It stops at the first error fn returns.
+func (c *Client) LibraryItems(ctx context.Context, sectionKey string, plexType int, fn func([]Item) error) error {
+	path := sectionPath(sectionKey, "/all")
+	for start := 0; ; {
+		q := url.Values{}
+		q.Set("X-Plex-Container-Start", strconv.Itoa(start))
+		q.Set("X-Plex-Container-Size", strconv.Itoa(c.pageSize))
+		if plexType > 0 {
+			q.Set("type", strconv.Itoa(plexType))
+		}
+		var env envelope[struct {
+			TotalSize *Int   `json:"totalSize"`
+			Metadata  []Item `json:"Metadata"`
+		}]
+		hdr, err := c.get(ctx, path, q, &env)
+		if err != nil {
+			return err
+		}
+		items := env.MediaContainer.Metadata
+		if len(items) > 0 {
+			if err := fn(items); err != nil {
+				return err
+			}
+		}
+		start += len(items)
+		total, known := totalSize(env.MediaContainer.TotalSize, hdr)
+		if len(items) == 0 || (known && int64(start) >= total) || (!known && len(items) < c.pageSize) {
+			return nil
+		}
+	}
 }
 
 // Sessions lists active playback sessions.

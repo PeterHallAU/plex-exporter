@@ -84,6 +84,11 @@ func parseFlags(args []string) (*options, error) {
 	fs.BoolVar(&o.collector.Resources, "collector.resources", envBool("COLLECTOR_RESOURCES", true), "Collect host and process CPU and memory use. Env: COLLECTOR_RESOURCES")
 	fs.BoolVar(&o.collector.Activities, "collector.activities", envBool("COLLECTOR_ACTIVITIES", true), "Collect background activities. Env: COLLECTOR_ACTIVITIES")
 	fs.IntVar(&o.collector.LibraryConcurrency, "collector.library.concurrency", envInt("COLLECTOR_LIBRARY_CONCURRENCY", 4), "Parallel requests when counting library items. Env: COLLECTOR_LIBRARY_CONCURRENCY")
+	fs.BoolVar(&o.collector.LibraryCollections, "collector.library.collections", envBool("COLLECTOR_LIBRARY_COLLECTIONS", true), "Report the number of items in each collection. Env: COLLECTOR_LIBRARY_COLLECTIONS")
+	fs.BoolVar(&o.collector.Content, "collector.content", envBool("COLLECTOR_CONTENT", false), "Scan libraries in the background for size, runtime, resolution, codec, rating, decade and genre. Env: COLLECTOR_CONTENT")
+	fs.DurationVar(&o.collector.ContentInterval, "collector.content.interval", envDuration("COLLECTOR_CONTENT_INTERVAL", time.Hour), "Time between content scans. Env: COLLECTOR_CONTENT_INTERVAL")
+	fs.DurationVar(&o.collector.ContentTimeout, "collector.content.timeout", envDuration("COLLECTOR_CONTENT_TIMEOUT", 5*time.Minute), "Time limit for one content scan. Env: COLLECTOR_CONTENT_TIMEOUT")
+	fs.IntVar(&o.collector.ContentTopStudios, "collector.content.top-studios", envInt("COLLECTOR_CONTENT_TOP_STUDIOS", 0), "Report this many studios with the most items, plus \"other\". 0 turns studio metrics off. Env: COLLECTOR_CONTENT_TOP_STUDIOS")
 
 	showVersion := fs.Bool("version", false, "Print version and exit.")
 
@@ -142,9 +147,15 @@ func run(o *options) error {
 		logger.Warn("no Plex token set; this only works if Plex allows unauthenticated access from this network")
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	plexCollector := collector.New(client, o.collector, logger)
+	go plexCollector.Run(ctx)
+
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(
-		collector.New(client, o.collector, logger),
+		plexCollector,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo(),
@@ -172,9 +183,6 @@ func run(o *options) error {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {

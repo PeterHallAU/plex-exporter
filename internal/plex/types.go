@@ -170,3 +170,45 @@ type Activity struct {
 	Title    string `json:"title"`
 	Progress Int    `json:"progress"`
 }
+
+// Collection is one collection in a library, from GET /library/sections/{key}/collections.
+type Collection struct {
+	RatingKey  string `json:"ratingKey"`
+	Title      string `json:"title"`
+	Subtype    string `json:"subtype"`
+	ChildCount Int    `json:"childCount"`
+}
+
+// Tag is one value of a filterable tag (such as a genre) in a library.
+type Tag struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+// Item is one entry from a library listing. Listings carry only part of an
+// item's metadata: in particular, tag lists such as genres may be truncated,
+// so count tags with LibraryTags and LibraryItemCount instead.
+type Item struct {
+	RatingKey     string  `json:"ratingKey"`
+	Type          string  `json:"type"`
+	Title         string  `json:"title"`
+	Year          Int     `json:"year"`
+	Studio        string  `json:"studio"`
+	ContentRating string  `json:"contentRating"`
+	Duration      Int     `json:"duration"` // milliseconds
+	AddedAt       Int     `json:"addedAt"`
+	Media         []Media `json:"Media"`
+}
+
+// Media is one version of an item (an item can have several, e.g. 4K and 1080p).
+type Media struct {
+	VideoResolution string `json:"videoResolution"` // e.g. "4k", "1080", "720", "sd"
+	VideoCodec      string `json:"videoCodec"`
+	Duration        Int    `json:"duration"` // milliseconds
+	Part            []Part `json:"Part"`
+}
+
+// Part is one file of a media version.
+type Part struct {
+	Size Int `json:"size"` // bytes
+}

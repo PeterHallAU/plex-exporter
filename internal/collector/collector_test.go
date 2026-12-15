@@ -1,10 +1,13 @@
 package collector
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +19,16 @@ import (
 
 const testToken = "test-token"
 
-// itemCounts maps "sectionKey:type" to the total size the fake server reports.
-var itemCounts = map[string]string{
-	"1:1": "120", "2:2": "10", "2:3": "25", "2:4": "300",
-	"3:8": "5", "3:9": "12", "3:10": "150",
+// itemCounts maps "sectionKey:type[:filter]" to the total size the fake server reports.
+var itemCounts = map[string]int{
+	"1:1": 120, "2:2": 10, "2:3": 25, "2:4": 300,
+	"3:8": 5, "3:9": 12, "3:10": 150,
+	"1:1:unwatched": 30, "2:2:unwatched": 4, "2:3:unwatched": 9, "2:4:unwatched": 80,
+	"1:1:genre=10": 2, "1:1:genre=11": 1, "1:1:genre=12": 1, "2:2:genre=20": 2,
 }
+
+// latestAdded maps "sectionKey:type" to the addedAt of the newest item.
+var latestAdded = map[string]int{"1:1": 1734300000, "2:4": 1734300100, "3:10": 1734300200}
 
 // fakePlex serves the fixtures in testdata. Paths listed in fail answer with that status.
 func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
@@ -43,22 +51,22 @@ func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if name, ok := files[r.URL.Path]; ok {
-			b, err := os.ReadFile(filepath.Join("testdata", name))
-			if err != nil {
-				t.Errorf("reading fixture: %v", err)
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write(b)
+			_, _ = w.Write(readFixture(t, name))
 			return
 		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/library/sections/"); ok {
-			key, _, _ := strings.Cut(rest, "/")
-			if r.URL.Query().Get("X-Plex-Container-Size") != "0" {
-				t.Errorf("item count request did not ask for an empty page: %s", r.URL)
-			}
-			if n, ok := itemCounts[key+":"+r.URL.Query().Get("type")]; ok {
-				_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"totalSize":` + n + `}}`))
+			key, sub, _ := strings.Cut(rest, "/")
+			switch sub {
+			case "all":
+				serveSectionAll(t, w, r, key)
+				return
+			case "collections", "genre":
+				name := sub + "_" + key + ".json"
+				if _, err := os.Stat(filepath.Join("testdata", name)); err != nil {
+					_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
+					return
+				}
+				_, _ = w.Write(readFixture(t, name))
 				return
 			}
 		}
@@ -69,7 +77,62 @@ func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
 	return srv
 }
 
+// serveSectionAll answers /library/sections/{key}/all: item counts (page
+// size 0), the newest item (sorted, page size 1), or a paginated listing
+// from testdata/items_{key}_{type}.json.
+func serveSectionAll(t *testing.T, w http.ResponseWriter, r *http.Request, key string) {
+	q := r.URL.Query()
+	typ := q.Get("type")
+	size, _ := strconv.Atoi(q.Get("X-Plex-Container-Size"))
+	start, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
+	switch {
+	case q.Get("X-Plex-Container-Size") == "0":
+		k := key + ":" + typ
+		if q.Get("unwatched") == "1" {
+			k += ":unwatched"
+		}
+		if g := q.Get("genre"); g != "" {
+			k += ":genre=" + g
+		}
+		n, ok := itemCounts[k]
+		if !ok {
+			t.Errorf("no item count for %q (%s)", k, r.URL)
+		}
+		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"size":0,"totalSize":%d}}`, n)
+	case q.Get("sort") == "addedAt:desc" && size == 1:
+		at, ok := latestAdded[key+":"+typ]
+		if !ok {
+			t.Errorf("no latest item for %s:%s", key, typ)
+		}
+		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"size":1,"Metadata":[{"addedAt":%d}]}}`, at)
+	default:
+		var items []json.RawMessage
+		if err := json.Unmarshal(readFixture(t, "items_"+key+"_"+typ+".json"), &items); err != nil {
+			t.Errorf("fixture items_%s_%s.json: %v", key, typ, err)
+		}
+		page := items[min(start, len(items)):min(start+size, len(items))]
+		b, _ := json.Marshal(map[string]any{"MediaContainer": map[string]any{
+			"size": len(page), "totalSize": len(items), "Metadata": page,
+		}})
+		_, _ = w.Write(b)
+	}
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Errorf("reading fixture: %v", err)
+	}
+	return b
+}
+
 func newTestCollector(t *testing.T, url string, cfg Config) *prometheus.Registry {
+	reg, _ := newTestCollectorWith(t, url, cfg)
+	return reg
+}
+
+func newTestCollectorWith(t *testing.T, url string, cfg Config) (*prometheus.Registry, *Collector) {
 	t.Helper()
 	client, err := plex.NewClient(url, testToken, "", nil)
 	if err != nil {
@@ -78,12 +141,13 @@ func newTestCollector(t *testing.T, url string, cfg Config) *prometheus.Registry
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 5 * time.Second
 	}
+	c := New(client, cfg, nil)
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(New(client, cfg, nil))
-	return reg
+	reg.MustRegister(c)
+	return reg, c
 }
 
-var allCollectors = Config{Library: true, Sessions: true, Resources: true, Activities: true}
+var allCollectors = Config{Library: true, LibraryCollections: true, Sessions: true, Resources: true, Activities: true}
 
 func TestCollectAll(t *testing.T) {
 	srv := fakePlex(t, nil)
@@ -112,6 +176,15 @@ plex_library_items{item_type="movie",library="Movies",library_type="movie",secti
 plex_library_items{item_type="season",library="TV Shows",library_type="show",section_id="2"} 25
 plex_library_items{item_type="show",library="TV Shows",library_type="show",section_id="2"} 10
 plex_library_items{item_type="track",library="Music",library_type="artist",section_id="3"} 150
+# HELP plex_library_collection_items Number of items in a collection.
+# TYPE plex_library_collection_items gauge
+plex_library_collection_items{collection="Disney",collection_id="501",library="Movies",library_type="movie",section_id="1"} 42
+plex_library_collection_items{collection="Marvel Cinematic Universe",collection_id="502",library="Movies",library_type="movie",section_id="1"} 23
+# HELP plex_library_last_added_timestamp_seconds Unix time the newest playable item (movie, episode, track or photo) was added to a library.
+# TYPE plex_library_last_added_timestamp_seconds gauge
+plex_library_last_added_timestamp_seconds{library="Movies",library_type="movie",section_id="1"} 1734300000
+plex_library_last_added_timestamp_seconds{library="Music",library_type="artist",section_id="3"} 1734300200
+plex_library_last_added_timestamp_seconds{library="TV Shows",library_type="show",section_id="2"} 1734300100
 # HELP plex_library_last_scanned_timestamp_seconds Unix time a library was last scanned.
 # TYPE plex_library_last_scanned_timestamp_seconds gauge
 plex_library_last_scanned_timestamp_seconds{library="Movies",library_type="movie",section_id="1"} 1.7342e+09
@@ -122,6 +195,12 @@ plex_library_last_scanned_timestamp_seconds{library="TV Shows",library_type="sho
 plex_library_refreshing{library="Movies",library_type="movie",section_id="1"} 0
 plex_library_refreshing{library="Music",library_type="artist",section_id="3"} 0
 plex_library_refreshing{library="TV Shows",library_type="show",section_id="2"} 1
+# HELP plex_library_unwatched_items Number of unwatched items in a movie or TV library, by item type, as seen by the token's user.
+# TYPE plex_library_unwatched_items gauge
+plex_library_unwatched_items{item_type="episode",library="TV Shows",library_type="show",section_id="2"} 80
+plex_library_unwatched_items{item_type="movie",library="Movies",library_type="movie",section_id="1"} 30
+plex_library_unwatched_items{item_type="season",library="TV Shows",library_type="show",section_id="2"} 9
+plex_library_unwatched_items{item_type="show",library="TV Shows",library_type="show",section_id="2"} 4
 # HELP plex_process_cpu_utilization_ratio Plex process CPU utilization (0-1), from the server's latest resource sample.
 # TYPE plex_process_cpu_utilization_ratio gauge
 plex_process_cpu_utilization_ratio 0.0325
@@ -164,6 +243,7 @@ plex_up 1
 		"plex_host_cpu_utilization_ratio", "plex_host_memory_utilization_ratio",
 		"plex_process_cpu_utilization_ratio", "plex_process_memory_utilization_ratio",
 		"plex_library_items", "plex_library_last_scanned_timestamp_seconds", "plex_library_refreshing",
+		"plex_library_collection_items", "plex_library_last_added_timestamp_seconds", "plex_library_unwatched_items",
 		"plex_scrape_collector_success", "plex_server_info", "plex_server_plex_pass",
 		"plex_sessions", "plex_sessions_active", "plex_sessions_bandwidth_bytes_per_second",
 		"plex_transcoder_active_video_sessions", "plex_up",
@@ -277,5 +357,17 @@ func TestStreamDecision(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLibraryCollectionsCanBeDisabled(t *testing.T) {
+	srv := fakePlex(t, nil)
+	reg := newTestCollector(t, srv.URL, Config{Library: true})
+	n, err := testutil.GatherAndCount(reg, "plex_library_collection_items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("got %d collection series with collections off, want 0", n)
 	}
 }

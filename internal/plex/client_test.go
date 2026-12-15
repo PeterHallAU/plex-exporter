@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -108,7 +111,7 @@ func TestLibraryItemCountFallbacks(t *testing.T) {
 			}))
 			defer srv.Close()
 			c, _ := NewClient(srv.URL, "", "", nil)
-			got, err := c.LibraryItemCount(context.Background(), "7", TypeEpisode)
+			got, err := c.LibraryItemCount(context.Background(), "7", TypeEpisode, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,5 +196,117 @@ func TestNewClientRejectsBadURLs(t *testing.T) {
 		if _, err := NewClient(u, "", "", nil); err == nil {
 			t.Errorf("NewClient(%q) succeeded, want error", u)
 		}
+	}
+}
+
+func TestLibraryItemsPaginates(t *testing.T) {
+	const total = 5
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		q := r.URL.Query()
+		if q.Get("type") != "1" {
+			t.Errorf("type = %q", q.Get("type"))
+		}
+		start, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
+		size, _ := strconv.Atoi(q.Get("X-Plex-Container-Size"))
+		var items []string
+		for i := start; i < min(start+size, total); i++ {
+			items = append(items, fmt.Sprintf(`{"ratingKey":"%d"}`, i))
+		}
+		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"size":%d,"totalSize":%d,"Metadata":[%s]}}`, len(items), total, strings.Join(items, ","))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(srv.URL, "", "", nil)
+	c.pageSize = 2
+	var keys []string
+	err := c.LibraryItems(context.Background(), "1", TypeMovie, func(items []Item) error {
+		for _, it := range items {
+			keys = append(keys, it.RatingKey)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(keys, ","); got != "0,1,2,3,4" {
+		t.Errorf("items = %s, want 0,1,2,3,4", got)
+	}
+	if requests != 3 {
+		t.Errorf("made %d requests, want 3", requests)
+	}
+}
+
+func TestLibraryItemsStopsOnCallbackError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":100,"Metadata":[{"ratingKey":"1"}]}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	c.pageSize = 1
+	stop := errors.New("stop")
+	if err := c.LibraryItems(context.Background(), "1", 0, func([]Item) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("err = %v, want the callback's error", err)
+	}
+}
+
+func TestLibraryItemCountPassesFilter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("unwatched") != "1" || q.Get("X-Plex-Container-Size") != "0" {
+			t.Errorf("query = %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"totalSize":12}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	filter := url.Values{"unwatched": {"1"}}
+	n, err := c.LibraryItemCount(context.Background(), "1", TypeMovie, filter)
+	if err != nil || n != 12 {
+		t.Errorf("got %d, %v; want 12", n, err)
+	}
+	if len(filter) != 1 {
+		t.Error("LibraryItemCount modified the caller's filter")
+	}
+}
+
+func TestLatestAddedAt(t *testing.T) {
+	for body, want := range map[string]int64{
+		`{"MediaContainer":{"size":1,"Metadata":[{"addedAt":"1734300000"}]}}`: 1734300000,
+		`{"MediaContainer":{"size":0}}`:                                       0,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if q := r.URL.Query(); q.Get("sort") != "addedAt:desc" || q.Get("X-Plex-Container-Size") != "1" {
+				t.Errorf("query = %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		c, _ := NewClient(srv.URL, "", "", nil)
+		got, err := c.LatestAddedAt(context.Background(), "1", TypeEpisode)
+		srv.Close()
+		if err != nil || got != want {
+			t.Errorf("body %s: got %d, %v; want %d", body, got, err, want)
+		}
+	}
+}
+
+func TestLibraryCollectionsAcceptsMetadataOrDirectory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/library/sections/1/collections" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{
+			"Metadata":[{"ratingKey":"1","title":"A","childCount":3}],
+			"Directory":[{"ratingKey":"2","title":"B","childCount":"4"}]}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	cols, err := c.LibraryCollections(context.Background(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 2 || cols[0].ChildCount != 3 || cols[1].ChildCount != 4 {
+		t.Errorf("collections = %+v", cols)
 	}
 }

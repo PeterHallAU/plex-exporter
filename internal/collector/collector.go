@@ -1,12 +1,15 @@
 // Package collector turns Plex Media Server state into Prometheus metrics.
 //
-// Plex is queried synchronously on every scrape: there is no background
-// polling and no cache, so the metrics are always as fresh as the scrape.
+// Most collectors query Plex synchronously on every scrape, so their metrics
+// are as fresh as the scrape. The exception is the content collector, which
+// scans whole libraries and so runs in the background on a slow interval and
+// serves its last result (see content.go).
 package collector
 
 import (
 	"context"
 	"log/slog"
+	"net/url"
 	"sort"
 	"sync"
 	"time"
@@ -33,6 +36,20 @@ type Config struct {
 
 	// LibraryConcurrency limits parallel item-count requests. Defaults to 4.
 	LibraryConcurrency int
+
+	// LibraryCollections reports the size of every collection. Cardinality
+	// grows with the number of collections.
+	LibraryCollections bool
+
+	// Content enables the background content scan (see content.go).
+	Content bool
+	// ContentInterval is the time between content scans. Defaults to 1h.
+	ContentInterval time.Duration
+	// ContentTimeout bounds one content scan. Defaults to 5m.
+	ContentTimeout time.Duration
+	// ContentTopStudios reports the N studios with the most items, plus
+	// "other". 0 turns studio metrics off.
+	ContentTopStudios int
 }
 
 // subcollector gathers one group of metrics. It returns all of its metrics or
@@ -56,9 +73,14 @@ type Collector struct {
 	scrapeSuccess          *prometheus.Desc
 	scrapeDuration         *prometheus.Desc
 
-	libraryItems       *prometheus.Desc
-	libraryRefreshing  *prometheus.Desc
-	libraryLastScanned *prometheus.Desc
+	libraryItems           *prometheus.Desc
+	libraryUnwatched       *prometheus.Desc
+	libraryRefreshing      *prometheus.Desc
+	libraryLastScanned     *prometheus.Desc
+	libraryLastAdded       *prometheus.Desc
+	libraryCollectionItems *prometheus.Desc
+
+	content *contentCollector
 
 	sessionsActive    *prometheus.Desc
 	sessions          *prometheus.Desc
@@ -86,6 +108,7 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	}
 
 	libLabels := []string{"section_id", "library", "library_type"}
+	itemLabels := withLabels(libLabels, "item_type")
 	sessionLabels := []string{"media_type", "state", "decision", "location"}
 	if cfg.SessionsByUser {
 		sessionLabels = append(sessionLabels, "user")
@@ -104,10 +127,17 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 		scrapeSuccess:          desc("scrape_collector_success", "Whether a collector succeeded on the last scrape.", []string{"collector"}),
 		scrapeDuration:         desc("scrape_collector_duration_seconds", "How long a collector took on the last scrape.", []string{"collector"}),
 
-		libraryItems: desc("library_items", "Number of items in a library, by item type.",
-			append(append([]string{}, libLabels...), "item_type")),
+		libraryItems: desc("library_items", "Number of items in a library, by item type.", itemLabels),
+		libraryUnwatched: desc("library_unwatched_items",
+			"Number of unwatched items in a movie or TV library, by item type, as seen by the token's user.", itemLabels),
 		libraryRefreshing:  desc("library_refreshing", "Whether a library is being scanned or refreshed.", libLabels),
 		libraryLastScanned: desc("library_last_scanned_timestamp_seconds", "Unix time a library was last scanned.", libLabels),
+		libraryLastAdded: desc("library_last_added_timestamp_seconds",
+			"Unix time the newest playable item (movie, episode, track or photo) was added to a library.", libLabels),
+		libraryCollectionItems: desc("library_collection_items", "Number of items in a collection.",
+			withLabels(libLabels, "collection", "collection_id")),
+
+		content: newContentCollector(client, cfg, logger, itemLabels),
 
 		sessionsActive: desc("sessions_active", "Number of active playback sessions.", nil),
 		sessions: desc("sessions", "Active playback sessions by media type, player state, stream decision and network location.",
@@ -136,7 +166,23 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	if cfg.Activities {
 		c.subs = append(c.subs, subcollector{"activities", c.collectActivities})
 	}
+	if cfg.Content {
+		c.subs = append(c.subs, subcollector{"content", c.content.collect})
+	}
 	return c
+}
+
+// Run performs background work, currently the periodic content scan, until
+// ctx is cancelled. It returns at once if no collector needs background work.
+func (c *Collector) Run(ctx context.Context) {
+	if c.cfg.Content {
+		c.content.run(ctx)
+	}
+}
+
+// withLabels returns a new slice of base followed by extra.
+func withLabels(base []string, extra ...string) []string {
+	return append(append(make([]string, 0, len(base)+len(extra)), base...), extra...)
 }
 
 func desc(name, help string, labels []string) *prometheus.Desc {
@@ -147,13 +193,15 @@ func desc(name, help string, labels []string) *prometheus.Desc {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		c.up, c.serverInfo, c.plexPass, c.transcoderVideoStreams, c.scrapeSuccess, c.scrapeDuration,
-		c.libraryItems, c.libraryRefreshing, c.libraryLastScanned,
+		c.libraryItems, c.libraryUnwatched, c.libraryRefreshing, c.libraryLastScanned,
+		c.libraryLastAdded, c.libraryCollectionItems,
 		c.sessionsActive, c.sessions, c.sessionsBandwidth,
 		c.hostCPU, c.processCPU, c.hostMem, c.processMem,
 		c.activitiesActive, c.activities,
 	} {
 		ch <- d
 	}
+	c.content.describe(ch)
 }
 
 // Collect implements prometheus.Collector.
@@ -192,20 +240,99 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	wg.Wait()
 }
 
-// itemType is one kind of item counted within a library.
+// itemType is one kind of item within a library.
 type itemType struct {
 	name     string
 	plexType int
 }
 
-// libraryItemTypes lists what to count for each library type. Libraries of
-// other types are counted by their top-level items.
-var libraryItemTypes = map[string][]itemType{
-	"movie":  {{"movie", plex.TypeMovie}},
-	"show":   {{"show", plex.TypeShow}, {"season", plex.TypeSeason}, {"episode", plex.TypeEpisode}},
-	"artist": {{"artist", plex.TypeArtist}, {"album", plex.TypeAlbum}, {"track", plex.TypeTrack}},
-	"photo":  {{"photo", plex.TypePhoto}},
+// libraryKind describes what the exporter knows how to measure in one type of library.
+type libraryKind struct {
+	counts      []itemType // what plex_library_items counts
+	top         itemType   // the library's main item: movies, shows, artists
+	leaf        itemType   // the playable item: movies, episodes, tracks
+	video       bool       // watch state, resolution, codec, ratings and genres apply
+	collections bool       // the library type supports collections
 }
+
+var (
+	movieType   = itemType{"movie", plex.TypeMovie}
+	showType    = itemType{"show", plex.TypeShow}
+	seasonType  = itemType{"season", plex.TypeSeason}
+	episodeType = itemType{"episode", plex.TypeEpisode}
+	artistType  = itemType{"artist", plex.TypeArtist}
+	albumType   = itemType{"album", plex.TypeAlbum}
+	trackType   = itemType{"track", plex.TypeTrack}
+	photoType   = itemType{"photo", plex.TypePhoto}
+)
+
+var libraryKinds = map[string]libraryKind{
+	"movie":  {counts: []itemType{movieType}, top: movieType, leaf: movieType, video: true, collections: true},
+	"show":   {counts: []itemType{showType, seasonType, episodeType}, top: showType, leaf: episodeType, video: true, collections: true},
+	"artist": {counts: []itemType{artistType, albumType, trackType}, top: artistType, leaf: trackType, collections: true},
+	"photo":  {counts: []itemType{photoType}, top: photoType, leaf: photoType},
+}
+
+// kindOf returns the libraryKind for a library type. Unknown types are
+// measured by their top-level items only.
+func kindOf(libraryType string) libraryKind {
+	if k, ok := libraryKinds[libraryType]; ok {
+		return k
+	}
+	t := itemType{libraryType, 0}
+	return libraryKind{counts: []itemType{t}, top: t, leaf: t}
+}
+
+// job fetches something from Plex and turns it into metrics.
+type job func(ctx context.Context) ([]prometheus.Metric, error)
+
+// runJobs runs jobs with at most limit in flight. It returns the metrics of
+// every job, or the first error, in which case the remaining jobs are cancelled.
+func runJobs(ctx context.Context, limit int, jobs []job) ([]prometheus.Metric, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu       sync.Mutex
+		out      []prometheus.Metric
+		firstErr error
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, limit)
+	)
+	fail := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+	}
+	for _, j := range jobs {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				fail(ctx.Err())
+				return
+			}
+			ms, err := j(ctx)
+			if err != nil {
+				fail(err)
+				return
+			}
+			mu.Lock()
+			out = append(out, ms...)
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+var unwatchedFilter = url.Values{"unwatched": {"1"}}
 
 func (c *Collector) collectLibrary(ctx context.Context) ([]prometheus.Metric, error) {
 	sections, err := c.client.LibrarySections(ctx)
@@ -214,12 +341,8 @@ func (c *Collector) collectLibrary(ctx context.Context) ([]prometheus.Metric, er
 	}
 
 	var (
-		metrics  []prometheus.Metric // written only by this goroutine
-		mu       sync.Mutex          // guards counts and firstErr
-		counts   []prometheus.Metric
-		firstErr error
-		wg       sync.WaitGroup
-		sem      = make(chan struct{}, c.cfg.LibraryConcurrency)
+		metrics []prometheus.Metric
+		jobs    []job
 	)
 	for _, s := range sections {
 		labels := []string{s.Key, s.Title, s.Type}
@@ -228,44 +351,52 @@ func (c *Collector) collectLibrary(ctx context.Context) ([]prometheus.Metric, er
 			metrics = append(metrics, gauge(c.libraryLastScanned, float64(s.ScannedAt), labels...))
 		}
 
-		types, ok := libraryItemTypes[s.Type]
-		if !ok {
-			types = []itemType{{s.Type, 0}}
+		kind := kindOf(s.Type)
+		for _, t := range kind.counts {
+			jobs = append(jobs, c.countJob(c.libraryItems, s, t, nil))
+			if kind.video {
+				jobs = append(jobs, c.countJob(c.libraryUnwatched, s, t, unwatchedFilter))
+			}
 		}
-		for _, t := range types {
-			wg.Go(func() {
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					mu.Lock()
-					firstErr = cmpErr(firstErr, ctx.Err())
-					mu.Unlock()
-					return
-				}
-				n, err := c.client.LibraryItemCount(ctx, s.Key, t.plexType)
-				mu.Lock()
-				defer mu.Unlock()
+		jobs = append(jobs, func(ctx context.Context) ([]prometheus.Metric, error) {
+			at, err := c.client.LatestAddedAt(ctx, s.Key, kind.leaf.plexType)
+			if err != nil || at == 0 {
+				return nil, err
+			}
+			return []prometheus.Metric{gauge(c.libraryLastAdded, float64(at), labels...)}, nil
+		})
+		if kind.collections && c.cfg.LibraryCollections {
+			jobs = append(jobs, func(ctx context.Context) ([]prometheus.Metric, error) {
+				cols, err := c.client.LibraryCollections(ctx, s.Key)
 				if err != nil {
-					firstErr = cmpErr(firstErr, err)
-					return
+					return nil, err
 				}
-				counts = append(counts, gauge(c.libraryItems, float64(n), s.Key, s.Title, s.Type, t.name))
+				ms := make([]prometheus.Metric, 0, len(cols))
+				for _, col := range cols {
+					ms = append(ms, gauge(c.libraryCollectionItems, float64(col.ChildCount), withLabels(labels, col.Title, col.RatingKey)...))
+				}
+				return ms, nil
 			})
 		}
 	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
+
+	counts, err := runJobs(ctx, c.cfg.LibraryConcurrency, jobs)
+	if err != nil {
+		return nil, err
 	}
 	return append(metrics, counts...), nil
 }
 
-func cmpErr(existing, err error) error {
-	if existing != nil {
-		return existing
+// countJob returns a job that reports how many items of type t, narrowed by
+// filter, a library holds.
+func (c *Collector) countJob(d *prometheus.Desc, s plex.LibrarySection, t itemType, filter url.Values) job {
+	return func(ctx context.Context) ([]prometheus.Metric, error) {
+		n, err := c.client.LibraryItemCount(ctx, s.Key, t.plexType, filter)
+		if err != nil {
+			return nil, err
+		}
+		return []prometheus.Metric{gauge(d, float64(n), s.Key, s.Title, s.Type, t.name)}, nil
 	}
-	return err
 }
 
 // streamDecision classifies how the server is delivering a session.
