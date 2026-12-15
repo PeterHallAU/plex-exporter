@@ -72,7 +72,7 @@ Every flag can also be set with the environment variable shown. Flags take prece
 | `--plex.url` | `PLEX_URL` | `http://localhost:32400` | Plex Media Server base URL. A path prefix is kept, for servers behind a reverse proxy. |
 | `--plex.token` | `PLEX_TOKEN` | | Plex token. Flags show up in the process list, so use the environment variable or a token file instead. |
 | `--plex.token-file` | `PLEX_TOKEN_FILE` | | File containing the token. Overrides `--plex.token`. |
-| `--plex.timeout` | `PLEX_TIMEOUT` | `10s` | Time limit for all Plex requests made during one scrape. Keep it below your Prometheus `scrape_timeout`. |
+| `--plex.timeout` | `PLEX_TIMEOUT` | `10s` | Time limit for all Plex requests made during one scrape. A scrape also finishes a little before the `scrape_timeout` Prometheus sends with each request, if that is sooner. |
 | `--plex.ca-file` | `PLEX_CA_FILE` | | PEM file of a CA to trust for Plex, in addition to the system's. See [TLS](#tls). |
 | `--plex.insecure-skip-verify` | `PLEX_INSECURE_SKIP_VERIFY` | `false` | Skip TLS certificate checks. See [TLS](#tls). |
 | `--web.listen-address` | `WEB_LISTEN_ADDRESS` | `:10065` | Address to listen on. |

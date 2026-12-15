@@ -38,7 +38,7 @@ CI (`.github/workflows/ci.yml`) runs gofmt, vet, race tests, golangci-lint and a
 
 ## How a scrape works
 
-1. `Collect` creates a context bounded by `--plex.timeout`.
+1. The `/metrics` handler builds a per-request registry with `Collector.WithTimeout`, so the scrape is bounded by `--plex.timeout` or by Prometheus's `X-Prometheus-Scrape-Timeout-Seconds` header less a small margin, whichever is shorter.
 2. `GET /` is fetched first. If it fails, only `plex_up 0` is emitted and the scrape ends.
 3. Each enabled subcollector (`library`, `sessions`, `resources`, `activities`, `updates`, `playback`, `bandwidth`, `content`) runs in its own goroutine. It returns **all of its metrics or an error**, never a partial set, and gets a `plex_scrape_collector_success` and a `plex_scrape_collector_duration_seconds` series.
 4. Per-library requests are fanned out with `runJobs`, capped at `--collector.library.concurrency`. The first error cancels the rest.

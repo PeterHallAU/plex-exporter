@@ -78,7 +78,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.StringVar(&o.plexURL, "plex.url", envString("PLEX_URL", "http://localhost:32400"), "Plex Media Server base URL. Env: PLEX_URL")
 	fs.StringVar(&o.plexToken, "plex.token", envString("PLEX_TOKEN", ""), "Plex authentication token. Prefer --plex.token-file or the env var, since flags are visible in the process list. Env: PLEX_TOKEN")
 	fs.StringVar(&o.plexTokenFile, "plex.token-file", envString("PLEX_TOKEN_FILE", ""), "File holding the Plex token. Env: PLEX_TOKEN_FILE")
-	fs.DurationVar(&o.timeout, "plex.timeout", envDuration("PLEX_TIMEOUT", 10*time.Second), "Time limit for one scrape of Plex. Env: PLEX_TIMEOUT")
+	fs.DurationVar(&o.timeout, "plex.timeout", envDuration("PLEX_TIMEOUT", 10*time.Second), "Time limit for one scrape of Plex. Shortened to fit the scrape timeout Prometheus sends. Env: PLEX_TIMEOUT")
 	fs.StringVar(&o.caFile, "plex.ca-file", envString("PLEX_CA_FILE", ""), "PEM file of a CA to trust for Plex, in addition to the system's, for a self-signed or private certificate. Env: PLEX_CA_FILE")
 	fs.BoolVar(&o.insecureSkipVerify, "plex.insecure-skip-verify", envBool("PLEX_INSECURE_SKIP_VERIFY", false), "Skip TLS certificate checks for Plex. Env: PLEX_INSECURE_SKIP_VERIFY")
 
@@ -176,17 +176,13 @@ func run(o *options) error {
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(
-		plexCollector,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo(),
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle(o.metricsPath, promhttp.HandlerFor(reg, promhttp.HandlerOpts{
-		ErrorLog:      slog.NewLogLogger(logger.Handler(), slog.LevelError),
-		ErrorHandling: promhttp.ContinueOnError,
-	}))
+	mux.Handle(o.metricsPath, metricsHandler(reg, plexCollector, logger))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
@@ -220,6 +216,39 @@ func run(o *options) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// scrapeTimeoutHeader is sent by Prometheus with every scrape.
+const scrapeTimeoutHeader = "X-Prometheus-Scrape-Timeout-Seconds"
+
+// metricsHandler serves the exporter's own metrics from base and the Plex
+// metrics from c. Each request gets its own registry for c, so the scrape
+// can be bounded by the timeout the scraper sent.
+func metricsHandler(base prometheus.Gatherer, c *collector.Collector, logger *slog.Logger) http.Handler {
+	opts := promhttp.HandlerOpts{
+		ErrorLog:      slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ErrorHandling: promhttp.ContinueOnError,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plexReg := prometheus.NewRegistry()
+		if err := plexReg.Register(c.WithTimeout(scrapeBudget(r))); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		promhttp.HandlerFor(prometheus.Gatherers{base, plexReg}, opts).ServeHTTP(w, r)
+	})
+}
+
+// scrapeBudget returns how long this scrape may spend querying Plex: the
+// scraper's timeout less a margin for encoding and sending the response,
+// or 0 (meaning --plex.timeout alone applies) without a usable header.
+func scrapeBudget(r *http.Request) time.Duration {
+	secs, err := strconv.ParseFloat(r.Header.Get(scrapeTimeoutHeader), 64)
+	if err != nil || secs <= 0 || secs > 24*3600 {
+		return 0
+	}
+	d := time.Duration(secs * float64(time.Second))
+	return d - min(d/5, 500*time.Millisecond)
 }
 
 func buildInfo() prometheus.Collector {

@@ -286,9 +286,34 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	c.playback.describe(ch)
 }
 
-// Collect implements prometheus.Collector.
+// Collect implements prometheus.Collector. A scrape is bounded by
+// Config.Timeout.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.Timeout)
+	c.collect(ch, c.cfg.Timeout)
+}
+
+// WithTimeout returns a prometheus.Collector for one scrape of c that
+// finishes within timeout, or within Config.Timeout if that is shorter.
+// The HTTP handler uses it to stay inside the scrape timeout Prometheus
+// sends with each request, so a slow Plex still yields plex_up 0 instead
+// of a failed scrape.
+func (c *Collector) WithTimeout(timeout time.Duration) prometheus.Collector {
+	if timeout <= 0 || timeout > c.cfg.Timeout {
+		timeout = c.cfg.Timeout
+	}
+	return boundedCollector{c, timeout}
+}
+
+type boundedCollector struct {
+	c       *Collector
+	timeout time.Duration
+}
+
+func (b boundedCollector) Describe(ch chan<- *prometheus.Desc) { b.c.Describe(ch) }
+func (b boundedCollector) Collect(ch chan<- prometheus.Metric) { b.c.collect(ch, b.timeout) }
+
+func (c *Collector) collect(ch chan<- prometheus.Metric, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	info, err := c.client.ServerInfo(ctx)

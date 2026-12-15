@@ -388,3 +388,45 @@ func TestLibraryCollectionsCanBeDisabled(t *testing.T) {
 		t.Errorf("got %d collection series with collections off, want 0", n)
 	}
 }
+
+// A scrape bounded by WithTimeout gives up on a slow Plex in time and
+// reports plex_up 0, instead of running into the scraper's own timeout.
+func TestWithTimeout(t *testing.T) {
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); slow.Close() })
+
+	_, c := newTestCollectorWith(t, slow.URL, Config{Timeout: 10 * time.Second})
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c.WithTimeout(100 * time.Millisecond))
+
+	start := time.Now()
+	expected := `
+# HELP plex_up Whether the Plex Media Server answered the last scrape (1) or not (0).
+# TYPE plex_up gauge
+plex_up 0
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expected), "plex_up"); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("scrape took %s, want about 100ms", took)
+	}
+}
+
+func TestWithTimeoutNeverExtendsConfig(t *testing.T) {
+	_, c := newTestCollectorWith(t, "http://127.0.0.1:1", Config{Timeout: time.Second})
+	for _, d := range []time.Duration{0, -time.Second, time.Hour} {
+		if got := c.WithTimeout(d).(boundedCollector).timeout; got != time.Second {
+			t.Errorf("WithTimeout(%s): timeout %s, want the configured 1s", d, got)
+		}
+	}
+	if got := c.WithTimeout(300 * time.Millisecond).(boundedCollector).timeout; got != 300*time.Millisecond {
+		t.Errorf("WithTimeout(300ms): timeout %s", got)
+	}
+}
