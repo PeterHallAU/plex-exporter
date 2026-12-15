@@ -4,10 +4,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
 	"html/template"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -41,6 +43,7 @@ type options struct {
 	plexToken          string
 	plexTokenFile      string
 	timeout            time.Duration
+	caFile             string
 	insecureSkipVerify bool
 
 	collector collector.Config
@@ -76,6 +79,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.StringVar(&o.plexToken, "plex.token", envString("PLEX_TOKEN", ""), "Plex authentication token. Prefer --plex.token-file or the env var, since flags are visible in the process list. Env: PLEX_TOKEN")
 	fs.StringVar(&o.plexTokenFile, "plex.token-file", envString("PLEX_TOKEN_FILE", ""), "File holding the Plex token. Env: PLEX_TOKEN_FILE")
 	fs.DurationVar(&o.timeout, "plex.timeout", envDuration("PLEX_TIMEOUT", 10*time.Second), "Time limit for one scrape of Plex. Env: PLEX_TIMEOUT")
+	fs.StringVar(&o.caFile, "plex.ca-file", envString("PLEX_CA_FILE", ""), "PEM file of a CA to trust for Plex, in addition to the system's, for a self-signed or private certificate. Env: PLEX_CA_FILE")
 	fs.BoolVar(&o.insecureSkipVerify, "plex.insecure-skip-verify", envBool("PLEX_INSECURE_SKIP_VERIFY", false), "Skip TLS certificate checks for Plex. Env: PLEX_INSECURE_SKIP_VERIFY")
 
 	fs.BoolVar(&o.collector.Library, "collector.library", envBool("COLLECTOR_LIBRARY", true), "Collect library item counts. Env: COLLECTOR_LIBRARY")
@@ -143,7 +147,17 @@ func run(o *options) error {
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if o.caFile != "" {
+		pool, err := certPool(o.caFile)
+		if err != nil {
+			return err
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
 	if o.insecureSkipVerify {
+		if o.caFile != "" {
+			return errors.New("--plex.ca-file and --plex.insecure-skip-verify cannot be used together")
+		}
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // opt-in for self-signed Plex certificates
 	}
 	client, err := plex.NewClient(o.plexURL, o.plexToken, "plex-exporter/"+version, &http.Client{Transport: transport})
@@ -266,4 +280,31 @@ func envDuration(key string, def time.Duration) time.Duration {
 		fmt.Fprintf(os.Stderr, "ignoring invalid duration %s=%q\n", key, v)
 	}
 	return def
+}
+
+// maxCAFileBytes bounds the CA file, which should hold a few certificates at most.
+const maxCAFileBytes = 1 << 20
+
+// certPool returns the system's trusted CAs plus those in the PEM file at path.
+func certPool(path string) (*x509.CertPool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading CA file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	pem, err := io.ReadAll(io.LimitReader(f, maxCAFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading CA file: %w", err)
+	}
+	if len(pem) > maxCAFileBytes {
+		return nil, fmt.Errorf("CA file %s is larger than %d bytes", path, maxCAFileBytes)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool() // e.g. no system store in a minimal container
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("CA file %s holds no PEM certificates", path)
+	}
+	return pool, nil
 }
