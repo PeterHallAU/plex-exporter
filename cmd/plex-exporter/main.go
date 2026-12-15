@@ -80,9 +80,12 @@ func parseFlags(args []string) (*options, error) {
 
 	fs.BoolVar(&o.collector.Library, "collector.library", envBool("COLLECTOR_LIBRARY", true), "Collect library item counts. Env: COLLECTOR_LIBRARY")
 	fs.BoolVar(&o.collector.Sessions, "collector.sessions", envBool("COLLECTOR_SESSIONS", true), "Collect playback sessions. Env: COLLECTOR_SESSIONS")
-	fs.BoolVar(&o.collector.SessionsByUser, "collector.sessions.by-user", envBool("COLLECTOR_SESSIONS_BY_USER", false), "Add a user label to plex_sessions. Env: COLLECTOR_SESSIONS_BY_USER")
+	fs.BoolVar(&o.collector.SessionsByUser, "collector.sessions.by-user", envBool("COLLECTOR_SESSIONS_BY_USER", false), "Add a user label to plex_sessions and the play counters. Env: COLLECTOR_SESSIONS_BY_USER")
 	fs.BoolVar(&o.collector.Streams, "collector.sessions.streams", envBool("COLLECTOR_SESSIONS_STREAMS", false), "Add per-stream series with user, device and title. Env: COLLECTOR_SESSIONS_STREAMS")
 	fs.IntVar(&o.collector.MaxStreams, "collector.sessions.max-streams", envInt("COLLECTOR_SESSIONS_MAX_STREAMS", 20), "Most streams to report with --collector.sessions.streams. Env: COLLECTOR_SESSIONS_MAX_STREAMS")
+	fs.BoolVar(&o.collector.Playback, "collector.playback", envBool("COLLECTOR_PLAYBACK", true), "Count plays and watch time by polling sessions in the background. Env: COLLECTOR_PLAYBACK")
+	fs.BoolVar(&o.collector.Bandwidth, "collector.bandwidth", envBool("COLLECTOR_BANDWIDTH", true), "Count bytes sent, from Plex's bandwidth statistics (Plex Pass). Env: COLLECTOR_BANDWIDTH")
+	fs.DurationVar(&o.collector.PollInterval, "collector.poll-interval", envDuration("COLLECTOR_POLL_INTERVAL", 10*time.Second), "How often the playback and bandwidth collectors poll Plex. Env: COLLECTOR_POLL_INTERVAL")
 	fs.BoolVar(&o.collector.Updates, "collector.updates", envBool("COLLECTOR_UPDATES", true), "Report whether a Plex Media Server update is available. Env: COLLECTOR_UPDATES")
 	fs.BoolVar(&o.collector.Resources, "collector.resources", envBool("COLLECTOR_RESOURCES", true), "Collect host and process CPU and memory use. Env: COLLECTOR_RESOURCES")
 	fs.BoolVar(&o.collector.Activities, "collector.activities", envBool("COLLECTOR_ACTIVITIES", true), "Collect background activities. Env: COLLECTOR_ACTIVITIES")

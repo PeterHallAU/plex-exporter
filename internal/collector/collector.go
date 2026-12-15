@@ -1,9 +1,10 @@
 // Package collector turns Plex Media Server state into Prometheus metrics.
 //
 // Most collectors query Plex synchronously on every scrape, so their metrics
-// are as fresh as the scrape. The exception is the content collector, which
-// scans whole libraries and so runs in the background on a slow interval and
-// serves its last result (see content.go).
+// are as fresh as the scrape. Two run in the background instead and serve
+// their last result: the playback poller (playback.go), which must watch
+// sessions continuously to count plays and watch time, and the content
+// scan (content.go), which is too heavy to run per scrape.
 package collector
 
 import (
@@ -30,13 +31,20 @@ type Config struct {
 	Resources  bool
 	Activities bool
 
-	// SessionsByUser adds a "user" label to plex_sessions. Cardinality grows
-	// with the number of users who stream at the same time.
+	// SessionsByUser adds a "user" label to plex_sessions and the play
+	// counters. Cardinality grows with the number of users.
 	SessionsByUser bool
 	// Streams adds per-stream series (user, device, title, bandwidth,
 	// progress) for at most MaxStreams streams. Defaults to 20.
 	Streams    bool
 	MaxStreams int
+
+	// Playback polls sessions in the background to count plays and watch time.
+	Playback bool
+	// Bandwidth counts bytes sent, from Plex's bandwidth statistics (Plex Pass).
+	Bandwidth bool
+	// PollInterval is how often Playback and Bandwidth poll Plex. Defaults to 10s.
+	PollInterval time.Duration
 
 	// Updates reports whether a Plex Media Server update is available.
 	Updates bool
@@ -111,6 +119,8 @@ type Collector struct {
 	updateInfo      *prometheus.Desc
 	updateChecked   *prometheus.Desc
 
+	playback *playbackTracker
+
 	hostCPU    *prometheus.Desc
 	processCPU *prometheus.Desc
 	hostMem    *prometheus.Desc
@@ -130,6 +140,9 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	}
 	if cfg.MaxStreams <= 0 {
 		cfg.MaxStreams = 20
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = 10 * time.Second
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -192,6 +205,8 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 		updateInfo:      desc("server_update_info", "The newer release Plex has found. Always 1; present only when an update is available.", []string{"version"}),
 		updateChecked:   desc("server_update_last_checked_timestamp_seconds", "Unix time Plex last checked for updates.", nil),
 
+		playback: newPlaybackTracker(client, cfg, logger),
+
 		hostCPU:    desc("host_cpu_utilization_ratio", "Host CPU utilization (0-1), from the server's latest resource sample.", nil),
 		processCPU: desc("process_cpu_utilization_ratio", "Plex process CPU utilization (0-1), from the server's latest resource sample.", nil),
 		hostMem:    desc("host_memory_utilization_ratio", "Host memory utilization (0-1), from the server's latest resource sample.", nil),
@@ -216,18 +231,29 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	if cfg.Updates {
 		c.subs = append(c.subs, subcollector{"updates", c.collectUpdates})
 	}
+	if cfg.Playback {
+		c.subs = append(c.subs, subcollector{"playback", scrapeOnly(c.playback.collectPlays)})
+	}
+	if cfg.Bandwidth {
+		c.subs = append(c.subs, subcollector{"bandwidth", scrapeOnly(c.playback.collectBandwidth)})
+	}
 	if cfg.Content {
 		c.subs = append(c.subs, subcollector{"content", scrapeOnly(c.content.collect)})
 	}
 	return c
 }
 
-// Run performs background work, currently the periodic content scan, until
-// ctx is cancelled. It returns at once if no collector needs background work.
+// Run performs background work (the playback poller and the content scan)
+// until ctx is cancelled. It returns at once if nothing needs background work.
 func (c *Collector) Run(ctx context.Context) {
-	if c.cfg.Content {
-		c.content.run(ctx)
+	var wg sync.WaitGroup
+	if c.cfg.Playback || c.cfg.Bandwidth {
+		wg.Go(func() { c.playback.run(ctx) })
 	}
+	if c.cfg.Content {
+		wg.Go(func() { c.content.run(ctx) })
+	}
+	wg.Wait()
 }
 
 // withLabels returns a new slice of base followed by extra.
@@ -254,6 +280,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 		ch <- d
 	}
 	c.content.describe(ch)
+	c.playback.describe(ch)
 }
 
 // Collect implements prometheus.Collector.

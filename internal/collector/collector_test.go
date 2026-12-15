@@ -40,6 +40,7 @@ func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
 		"/statistics/resources": "resources.json",
 		"/activities":           "activities.json",
 		"/updater/status":       "updater_status.json",
+		"/statistics/bandwidth": "bandwidth.json",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Plex-Token") != testToken {
