@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
+  ],
+  "baseBranchPatterns": ["dev"],
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Minor updates: one pull request, reviewed by hand.",
+      "matchUpdateTypes": ["minor"],
+      "groupName": "minor updates"
+    },
+    {
+      "description": "Patch, pin and digest updates: one pull request, merged once CI passes.",
+      "matchUpdateTypes": ["patch", "pin", "pinDigest", "digest"],
+      "groupName": "patch and digest updates",
+      "automerge": true
+    },
+    {
+      "description": "Keep the Go version in go.mod and the golang build image in step. Never merged automatically.",
+      "matchDepNames": ["go", "golang"],
+      "groupName": "Go toolchain",
+      "automerge": false
+    }
+  ]
+}
