@@ -64,10 +64,32 @@ func NewClient(baseURL, token, userAgent string, httpClient *http.Client) (*Clie
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
+	// Work on a copy so the caller's client (possibly http.DefaultClient) is left unchanged.
+	hc := *httpClient
+	hc.CheckRedirect = sameOriginRedirect
 	if userAgent == "" {
 		userAgent = "plex-exporter"
 	}
-	return &Client{baseURL: u, token: token, http: httpClient, product: userAgent}, nil
+	return &Client{baseURL: u, token: token, http: &hc, product: userAgent}, nil
+}
+
+// maxRedirects matches net/http's default redirect limit.
+const maxRedirects = 10
+
+// sameOriginRedirect follows a redirect only if it keeps the original scheme
+// and host. net/http copies custom headers such as X-Plex-Token onto
+// redirected requests, even to other hosts, so following a cross-origin or
+// https→http redirect would hand the token to another server or send it in
+// cleartext.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("plex: stopped after %d redirects", maxRedirects)
+	}
+	orig := via[0].URL
+	if req.URL.Scheme != orig.Scheme || req.URL.Host != orig.Host {
+		return errors.New("plex: refusing redirect to a different scheme or host")
+	}
+	return nil
 }
 
 // get fetches path, decodes the JSON body into out and returns the response headers.

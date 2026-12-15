@@ -135,6 +135,59 @@ func TestResourceStatsPicksLatest(t *testing.T) {
 	}
 }
 
+func TestRedirectToOtherHostIsRefused(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("redirect target was contacted (token header %q)", r.Header.Get("X-Plex-Token"))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(srv.URL, "supersecret-token", "", nil)
+	_, err := c.ServerInfo(context.Background())
+	if err == nil {
+		t.Fatal("expected error for cross-host redirect")
+	}
+	if strings.Contains(err.Error(), "supersecret-token") {
+		t.Error("error message leaks the token")
+	}
+}
+
+func TestRedirectOnSameHostIsFollowed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/moved", http.StatusFound)
+			return
+		}
+		if got := r.Header.Get("X-Plex-Token"); got != "secret" {
+			t.Errorf("token header after redirect = %q", got)
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"srv"}}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(srv.URL, "secret", "", nil)
+	info, err := c.ServerInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.FriendlyName != "srv" {
+		t.Errorf("info = %+v", info)
+	}
+}
+
+func TestNewClientDoesNotModifyCallerClient(t *testing.T) {
+	hc := &http.Client{}
+	if _, err := NewClient("http://localhost:32400", "", "", hc); err != nil {
+		t.Fatal(err)
+	}
+	if hc.CheckRedirect != nil {
+		t.Error("NewClient changed the caller's http.Client")
+	}
+}
+
 func TestNewClientRejectsBadURLs(t *testing.T) {
 	for _, u := range []string{"", "localhost:32400", "ftp://host", "http://"} {
 		if _, err := NewClient(u, "", "", nil); err == nil {

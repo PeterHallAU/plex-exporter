@@ -42,7 +42,7 @@ CI (`.github/workflows/ci.yml`) runs gofmt, vet, race tests, golangci-lint and a
 - **Naming:** `plex_` prefix, base units (seconds, bytes, ratios 0–1, not percentages), `_info` metrics with value 1 for string data. `testutil.GatherAndLint` runs in `TestCollectAll` and enforces Prometheus naming rules.
 - **Cardinality:** never label with unbounded values (titles of media being played, session IDs, IP addresses). Per-user labels are opt-in (`--collector.sessions.by-user`).
 - **Plex JSON types:** Plex is inconsistent about numbers and booleans, which can be quoted strings. Use `plex.Int`, `plex.Float` and `plex.Bool` for any non-string field.
-- **Secrets:** the token goes only in the `X-Plex-Token` header, never in a URL, log line or error message. `TestClientRequest` and `TestStatusError` check this.
+- **Secrets:** the token goes only in the `X-Plex-Token` header, never in a URL, log line or error message. The client refuses redirects that change scheme or host, because net/http forwards custom headers like this one to the redirect target. `TestClientRequest`, `TestStatusError` and `TestRedirectToOtherHostIsRefused` check this.
 - **Dependencies:** standard library plus `prometheus/client_golang`. Ask before adding others.
 - **Logging:** `log/slog`, passed in explicitly. Don't use the global logger.
 - Keep `internal/plex` free of Prometheus imports so it stays reusable and testable by itself.
