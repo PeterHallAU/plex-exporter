@@ -14,7 +14,8 @@
     {
       "description": "Minor updates: one pull request, reviewed by hand.",
       "matchUpdateTypes": ["minor"],
-      "groupName": "minor updates"
+      "groupName": "minor updates",
+      "assignees": ["PeterHallAU"]
     },
     {
       "description": "Patch, pin and digest updates: one pull request, merged once CI passes.",
@@ -26,7 +27,8 @@
       "description": "Keep the Go version in go.mod and the golang build image in step. Never merged automatically.",
       "matchDepNames": ["go", "golang"],
       "groupName": "Go toolchain",
-      "automerge": false
+      "automerge": false,
+      "assignees": ["PeterHallAU"]
     }
   ]
 }
