@@ -18,7 +18,7 @@
    "librarySectionID":"3","librarySectionTitle":"Music","duration":200000,"viewOffset":20000,
    "User":{"id":"1","title":"alice"},
    "Player":{"title":"Kitchen Speaker","state":"playing","local":"1"},
-   "Session":{"id":"s3","bandwidth":"320"},
-   "Media":[{"bitrate":320}],
+   "Session":{},
+   "Media":[{"audioCodec":"flac"}],
    "TranscodeSession":{"audioDecision":"copy"}}
 ]}}

@@ -51,7 +51,7 @@ func TestTranscodeKindAndCoder(t *testing.T) {
 
 func TestStreams(t *testing.T) {
 	srv := fakePlex(t, nil)
-	reg := newTestCollector(t, srv.URL, Config{Sessions: true, Streams: true, MaxStreams: 2})
+	reg := newTestCollector(t, srv.URL, Config{Sessions: true, Streams: true})
 
 	expected := `
 # HELP plex_stream_bandwidth_bytes_per_second Bandwidth reserved for a stream.
@@ -60,6 +60,7 @@ plex_stream_bandwidth_bytes_per_second{session="s1"} 1.25e+06
 plex_stream_bandwidth_bytes_per_second{session="s2"} 500000
 # HELP plex_stream_info One series per active stream, describing it. Always 1. Only with --collector.sessions.streams.
 # TYPE plex_stream_info gauge
+plex_stream_info{decision="direct_stream",device="Kitchen Speaker",episode="",library="Music",location="lan",media_type="track",platform="unknown",product="unknown",resolution="unknown",session="13",show="",title="Song",user="alice"} 1
 plex_stream_info{decision="direct_play",device="Living Room TV",episode="S01E02",library="TV Shows",location="lan",media_type="episode",platform="webOS",product="Plex for LG",resolution="1080",session="s1",show="Some Show",title="Pilot",user="alice"} 1
 plex_stream_info{decision="transcode",device="Bob's iPhone",episode="",library="Movies",location="wan",media_type="movie",platform="iOS",product="Plex for iOS",resolution="4k",session="s2",show="",title="A Movie",user="bob"} 1
 # HELP plex_stream_media_bitrate_bytes_per_second Bitrate of the media version a stream is playing.
@@ -68,6 +69,7 @@ plex_stream_media_bitrate_bytes_per_second{session="s1"} 1e+06
 plex_stream_media_bitrate_bytes_per_second{session="s2"} 5e+06
 # HELP plex_stream_progress_ratio How far through its item a stream is (0-1).
 # TYPE plex_stream_progress_ratio gauge
+plex_stream_progress_ratio{session="13"} 0.1
 plex_stream_progress_ratio{session="s1"} 0.25
 plex_stream_progress_ratio{session="s2"} 0.25
 # HELP plex_stream_transcode_speed_ratio Transcode speed as a multiple of real time. Below 1 the client will buffer.
@@ -75,7 +77,7 @@ plex_stream_progress_ratio{session="s2"} 0.25
 plex_stream_transcode_speed_ratio{session="s2"} 1.4
 # HELP plex_streams_omitted Active streams left out of the per-stream series because of --collector.sessions.max-streams.
 # TYPE plex_streams_omitted gauge
-plex_streams_omitted 1
+plex_streams_omitted 0
 `
 	names := []string{
 		"plex_stream_bandwidth_bytes_per_second", "plex_stream_info", "plex_stream_media_bitrate_bytes_per_second",
@@ -90,6 +92,25 @@ plex_streams_omitted 1
 	}
 	for _, p := range problems {
 		t.Errorf("lint: %s: %s", p.Metric, p.Text)
+	}
+}
+
+// The music session has no session ID, bandwidth or bitrate, as on a real
+// server; TestStreams checks those series are left out, not reported as 0.
+
+func TestStreamsCapped(t *testing.T) {
+	srv := fakePlex(t, nil)
+	reg := newTestCollector(t, srv.URL, Config{Sessions: true, Streams: true, MaxStreams: 2})
+	if n, _ := testutil.GatherAndCount(reg, "plex_stream_info"); n != 2 {
+		t.Errorf("plex_stream_info: got %d series, want 2", n)
+	}
+	expected := `
+# HELP plex_streams_omitted Active streams left out of the per-stream series because of --collector.sessions.max-streams.
+# TYPE plex_streams_omitted gauge
+plex_streams_omitted 1
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expected), "plex_streams_omitted"); err != nil {
+		t.Error(err)
 	}
 }
 

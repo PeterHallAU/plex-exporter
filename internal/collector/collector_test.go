@@ -246,7 +246,7 @@ plex_sessions{decision="transcode",location="wan",media_type="movie",state="paus
 plex_sessions_active 3
 # HELP plex_sessions_bandwidth_bytes_per_second Bandwidth used by active sessions, by network location.
 # TYPE plex_sessions_bandwidth_bytes_per_second gauge
-plex_sessions_bandwidth_bytes_per_second{location="lan"} 1.29e+06
+plex_sessions_bandwidth_bytes_per_second{location="lan"} 1.25e+06
 plex_sessions_bandwidth_bytes_per_second{location="wan"} 500000
 # HELP plex_transcoder_active_video_sessions Video transcodes currently running, as reported by the server.
 # TYPE plex_transcoder_active_video_sessions gauge

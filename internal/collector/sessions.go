@@ -164,18 +164,24 @@ func (c *Collector) streamMetrics(sessions []plex.Session) []prometheus.Metric {
 			episode = fmt.Sprintf("S%02dE%02d", s.ParentIndex, s.Index)
 		}
 		resolution := "unknown"
-		var bitrate float64
+		var bitrate plex.Int
 		if len(s.Media) > 0 {
 			resolution = orUnknown(lower(s.Media[0].VideoResolution))
-			bitrate = float64(s.Media[0].Bitrate) * 125 // kbit/s to bytes/s
+			bitrate = s.Media[0].Bitrate
 		}
 		metrics = append(metrics,
 			gauge(c.streamInfo, 1, id, orUnknown(s.User.Title), orUnknown(s.Player.Title), orUnknown(s.Player.Product),
 				orUnknown(s.Player.Platform), orUnknown(s.Type), orUnknown(s.LibrarySectionTitle), s.Title,
-				s.GrandparentTitle, episode, streamDecision(s), sessionLocation(s), resolution),
-			gauge(c.streamBandwidth, float64(s.Session.Bandwidth)*125, id),
-			gauge(c.streamBitrate, bitrate, id),
-		)
+				s.GrandparentTitle, episode, streamDecision(s), sessionLocation(s), resolution))
+		// Plex leaves these out for some sessions (music sends an empty
+		// Session object and no Media bitrate). Unknown is not zero, so
+		// the series are left out rather than reported as 0.
+		if s.Session.Bandwidth > 0 {
+			metrics = append(metrics, gauge(c.streamBandwidth, float64(s.Session.Bandwidth)*125, id)) // kbit/s to bytes/s
+		}
+		if bitrate > 0 {
+			metrics = append(metrics, gauge(c.streamBitrate, float64(bitrate)*125, id))
+		}
 		if s.Duration > 0 {
 			metrics = append(metrics, gauge(c.streamProgress, min(float64(s.ViewOffset)/float64(s.Duration), 1), id))
 		}
