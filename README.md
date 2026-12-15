@@ -12,6 +12,9 @@ It reports:
 
 It ships with a [Grafana dashboard](#grafana-dashboard) and [alert rules](#alert-rules).
 
+> [!NOTE]
+> plex-exporter is pre-1.0 and comes with no stability guarantees. Metric names, labels and flags may change in any minor release (`0.x`), and breaking changes are marked in the release notes. Pin an exact image version, such as `0.1.0`, rather than `latest` if that matters to you.
+
 ## Quick start
 
 You need a Plex authentication token. See Plex's guide, [Finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Use the **server owner's** token: resource statistics, bandwidth statistics, update status and watch history only answer the owner.
@@ -27,7 +30,7 @@ docker run -d --name plex-exporter -p 10065:10065 \
   ghcr.io/peterhallau/plex-exporter:latest
 ```
 
-Tags are the release version (`1.2.3`), its minor (`1.2`) and major (`1`) series, and `latest`. To build the image yourself instead, run `make docker`.
+Tags are the release version (`0.1.0`), its minor series (`0.1`) and `latest`. From 1.0 onwards there is also a major-series tag (`1`). To build the image yourself instead, run `make docker`.
 
 ### Docker Compose
 
