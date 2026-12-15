@@ -65,6 +65,9 @@ type Config struct {
 	// ContentTopStudios reports the N studios with the most items, plus
 	// "other". 0 turns studio metrics off.
 	ContentTopStudios int
+	// ContentWatchHistory reads the server's watch history during each scan
+	// to report when items were last played. Needs the owner's token.
+	ContentWatchHistory bool
 }
 
 // subcollector gathers one group of metrics. It returns all of its metrics or

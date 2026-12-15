@@ -29,14 +29,18 @@ const contentRetryInterval = 5 * time.Minute
 // failed scan keeps the previous result, and plex_content_refresh_success and
 // plex_content_last_success_timestamp_seconds show how stale it is.
 type contentCollector struct {
-	client      *plex.Client
-	logger      *slog.Logger
-	interval    time.Duration
-	timeout     time.Duration
-	topStudios  int
-	concurrency int
+	client       *plex.Client
+	logger       *slog.Logger
+	interval     time.Duration
+	timeout      time.Duration
+	topStudios   int
+	concurrency  int
+	watchHistory bool
+	now          func() time.Time // the clock; replaced in tests
 
 	size, duration, resolution, videoCodec  *prometheus.Desc
+	added, multiVersion, extraVersionBytes  *prometheus.Desc
+	lastPlayedItems, lastPlayedBytes        *prometheus.Desc
 	rating, decade, genre, studio           *prometheus.Desc
 	lastSuccess, refreshOK, refreshDuration *prometheus.Desc
 
@@ -57,12 +61,25 @@ func newContentCollector(client *plex.Client, cfg Config, logger *slog.Logger, i
 	}
 	by := func(label string) []string { return withLabels(itemLabels, label) }
 	return &contentCollector{
-		client:      client,
-		logger:      logger,
-		interval:    cfg.ContentInterval,
-		timeout:     cfg.ContentTimeout,
-		topStudios:  cfg.ContentTopStudios,
-		concurrency: cfg.LibraryConcurrency,
+		client:       client,
+		logger:       logger,
+		interval:     cfg.ContentInterval,
+		timeout:      cfg.ContentTimeout,
+		topStudios:   cfg.ContentTopStudios,
+		concurrency:  cfg.LibraryConcurrency,
+		watchHistory: cfg.ContentWatchHistory,
+		now:          time.Now,
+
+		added: desc("content_added_items",
+			"Items added to a library within the last 24h, 7d or 30d, as of the last content scan.", by("window")),
+		multiVersion: desc("content_multi_version_items",
+			"Items with more than one version (for example 4K and 1080p copies), from the last content scan.", itemLabels),
+		extraVersionBytes: desc("content_extra_version_bytes",
+			"Bytes used by every version of an item except its largest: what removing duplicates would free, from the last content scan.", itemLabels),
+		lastPlayedItems: desc("content_last_played_items",
+			"Items by when any user last played them, from the server's watch history at the last content scan.", by("last_played")),
+		lastPlayedBytes: desc("content_last_played_bytes",
+			"Bytes of items by when any user last played them, from the server's watch history at the last content scan.", by("last_played")),
 
 		size:     desc("content_size_bytes", "Total size of a library's media files, from the last content scan.", itemLabels),
 		duration: desc("content_duration_seconds", "Total running time of a library's items, from the last content scan.", itemLabels),
@@ -87,6 +104,7 @@ func newContentCollector(client *plex.Client, cfg Config, logger *slog.Logger, i
 func (cc *contentCollector) describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		cc.size, cc.duration, cc.resolution, cc.videoCodec,
+		cc.added, cc.multiVersion, cc.extraVersionBytes, cc.lastPlayedItems, cc.lastPlayedBytes,
 		cc.rating, cc.decade, cc.genre, cc.studio,
 		cc.lastSuccess, cc.refreshOK, cc.refreshDuration,
 	} {
@@ -158,14 +176,21 @@ func (cc *contentCollector) scan(ctx context.Context) ([]prometheus.Metric, erro
 	ctx, cancel := context.WithTimeout(ctx, cc.timeout)
 	defer cancel()
 
+	now := cc.now()
 	sections, err := cc.client.LibrarySections(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var lastPlayed map[string]int64
+	if cc.watchHistory {
+		if lastPlayed, err = cc.lastPlayedTimes(ctx, now); err != nil {
+			return nil, fmt.Errorf("watch history: %w", err)
+		}
+	}
 	// Libraries are scanned one at a time to keep the load on Plex low.
 	var out []prometheus.Metric
 	for _, s := range sections {
-		ms, err := cc.scanSection(ctx, s)
+		ms, err := cc.scanSection(ctx, s, now, lastPlayed)
 		if err != nil {
 			return nil, fmt.Errorf("library %q: %w", s.Title, err)
 		}
@@ -185,7 +210,83 @@ func (a *attrCounts) add(it plex.Item) {
 	a.studio[orUnknown(strings.TrimSpace(it.Studio))]++
 }
 
-func (cc *contentCollector) scanSection(ctx context.Context, s plex.LibrarySection) ([]prometheus.Metric, error) {
+// historyWindow is how far back the watch history is read. Items not played
+// within it are reported as "over_1y_or_never".
+const historyWindow = 365 * 24 * time.Hour
+
+var errHistoryDone = errors.New("reached the start of the history window")
+
+// lastPlayedTimes maps each item's rating key to the last time any account
+// played it within historyWindow.
+func (cc *contentCollector) lastPlayedTimes(ctx context.Context, now time.Time) (map[string]int64, error) {
+	since := now.Add(-historyWindow).Unix()
+	last := map[string]int64{}
+	err := cc.client.History(ctx, since, func(rows []plex.HistoryEntry) error {
+		for _, r := range rows {
+			at := int64(r.ViewedAt)
+			if at < since {
+				// History is newest first, so everything after this is older.
+				// This also bounds the read if Plex ignores the filter.
+				return errHistoryDone
+			}
+			if r.RatingKey != "" && at > last[r.RatingKey] {
+				last[r.RatingKey] = at
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errHistoryDone) {
+		return nil, err
+	}
+	return last, nil
+}
+
+// addedWindows are the look-back windows for plex_content_added_items.
+var addedWindows = []struct {
+	label string
+	age   time.Duration
+}{{"24h", 24 * time.Hour}, {"7d", 7 * 24 * time.Hour}, {"30d", 30 * 24 * time.Hour}}
+
+// lastPlayedBuckets are the values of the last_played label, newest first.
+var lastPlayedBuckets = []struct {
+	label string
+	age   time.Duration
+}{{"under_30d", 30 * 24 * time.Hour}, {"30d_to_90d", 90 * 24 * time.Hour}, {"90d_to_1y", historyWindow}}
+
+const neverPlayed = "over_1y_or_never"
+
+// lastPlayedBucket names the bucket for an item last played at (Unix time, 0 if not within the history window).
+func lastPlayedBucket(at int64, now time.Time) string {
+	if at > 0 {
+		age := now.Sub(time.Unix(at, 0))
+		for _, b := range lastPlayedBuckets {
+			if age < b.age {
+				return b.label
+			}
+		}
+	}
+	return neverPlayed
+}
+
+// versionStats returns whether an item has several versions, and the bytes
+// of all versions but the largest.
+func versionStats(it plex.Item) (multi bool, extra float64) {
+	if len(it.Media) < 2 {
+		return false, 0
+	}
+	var total, largest float64
+	for _, m := range it.Media {
+		var size float64
+		for _, p := range m.Part {
+			size += float64(p.Size)
+		}
+		total += size
+		largest = max(largest, size)
+	}
+	return true, total - largest
+}
+
+func (cc *contentCollector) scanSection(ctx context.Context, s plex.LibrarySection, now time.Time, lastPlayed map[string]int64) ([]prometheus.Metric, error) {
 	kind := kindOf(s.Type)
 	leafLabels := []string{s.Key, s.Title, s.Type, kind.leaf.name}
 	topLabels := []string{s.Key, s.Title, s.Type, kind.top.name}
@@ -195,12 +296,42 @@ func (cc *contentCollector) scanSection(ctx context.Context, s plex.LibrarySecti
 	samePass := kind.top.plexType == kind.leaf.plexType
 	attrs := attrCounts{rating: map[string]int{}, decade: map[string]int{}, studio: map[string]int{}}
 	resolutions, codecs := map[string]int{}, map[string]int{}
-	var bytes, seconds float64
+	var bytes, seconds, multiVersion, extraBytes float64
+	added := map[string]int{}
+	playedItems, playedBytes := map[string]int{}, map[string]float64{}
+	for _, w := range addedWindows {
+		added[w.label] = 0
+	}
+	trackPlays := lastPlayed != nil && kind.leaf.plexType != plex.TypePhoto
+	if trackPlays {
+		for _, b := range lastPlayedBuckets {
+			playedItems[b.label], playedBytes[b.label] = 0, 0
+		}
+		playedItems[neverPlayed], playedBytes[neverPlayed] = 0, 0
+	}
 
 	err := cc.client.LibraryItems(ctx, s.Key, kind.leaf.plexType, func(items []plex.Item) error {
 		for _, it := range items {
-			bytes += itemBytes(it)
+			size := itemBytes(it)
+			bytes += size
 			seconds += itemSeconds(it)
+			if multi, extra := versionStats(it); multi {
+				multiVersion++
+				extraBytes += extra
+			}
+			if it.AddedAt > 0 {
+				age := now.Sub(time.Unix(int64(it.AddedAt), 0))
+				for _, w := range addedWindows {
+					if age < w.age {
+						added[w.label]++
+					}
+				}
+			}
+			if trackPlays {
+				b := lastPlayedBucket(lastPlayed[it.RatingKey], now)
+				playedItems[b]++
+				playedBytes[b] += size
+			}
 			if kind.video {
 				res, codec := primaryVideo(it)
 				resolutions[res]++
@@ -219,6 +350,15 @@ func (cc *contentCollector) scanSection(ctx context.Context, s plex.LibrarySecti
 	out := []prometheus.Metric{
 		gauge(cc.size, bytes, leafLabels...),
 		gauge(cc.duration, seconds, leafLabels...),
+		gauge(cc.multiVersion, multiVersion, leafLabels...),
+		gauge(cc.extraVersionBytes, extraBytes, leafLabels...),
+	}
+	out = append(out, tally(cc.added, added, leafLabels)...)
+	if trackPlays {
+		out = append(out, tally(cc.lastPlayedItems, playedItems, leafLabels)...)
+		for b, n := range playedBytes {
+			out = append(out, gauge(cc.lastPlayedBytes, n, withLabels(leafLabels, b)...))
+		}
 	}
 	if !kind.video {
 		return out, nil

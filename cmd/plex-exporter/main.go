@@ -94,6 +94,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.BoolVar(&o.collector.Content, "collector.content", envBool("COLLECTOR_CONTENT", false), "Scan libraries in the background for size, runtime, resolution, codec, rating, decade and genre. Env: COLLECTOR_CONTENT")
 	fs.DurationVar(&o.collector.ContentInterval, "collector.content.interval", envDuration("COLLECTOR_CONTENT_INTERVAL", time.Hour), "Time between content scans. Env: COLLECTOR_CONTENT_INTERVAL")
 	fs.DurationVar(&o.collector.ContentTimeout, "collector.content.timeout", envDuration("COLLECTOR_CONTENT_TIMEOUT", 5*time.Minute), "Time limit for one content scan. Env: COLLECTOR_CONTENT_TIMEOUT")
+	fs.BoolVar(&o.collector.ContentWatchHistory, "collector.content.watch-history", envBool("COLLECTOR_CONTENT_WATCH_HISTORY", true), "Read the watch history during content scans to report when items were last played. Env: COLLECTOR_CONTENT_WATCH_HISTORY")
 	fs.IntVar(&o.collector.ContentTopStudios, "collector.content.top-studios", envInt("COLLECTOR_CONTENT_TOP_STUDIOS", 0), "Report this many studios with the most items, plus \"other\". 0 turns studio metrics off. Env: COLLECTOR_CONTENT_TOP_STUDIOS")
 
 	showVersion := fs.Bool("version", false, "Print version and exit.")

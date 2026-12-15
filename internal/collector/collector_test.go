@@ -56,6 +56,13 @@ func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
 			_, _ = w.Write(readFixture(t, name))
 			return
 		}
+		if r.URL.Path == "/status/sessions/history/all" {
+			if r.URL.Query().Get("viewedAt>") == "" || r.URL.Query().Get("sort") != "viewedAt:desc" {
+				t.Errorf("history request without the date filter or sort: %s", r.URL)
+			}
+			servePaged(t, w, r, "history.json")
+			return
+		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/library/sections/"); ok {
 			key, sub, _ := strings.Cut(rest, "/")
 			switch sub {

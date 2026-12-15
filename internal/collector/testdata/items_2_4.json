@@ -1,5 +1,5 @@
 [
-  {"ratingKey":"301","type":"episode","duration":1800000,"Media":[{"videoResolution":"720","videoCodec":"h264","Part":[{"size":500000000}]}]},
-  {"ratingKey":"302","type":"episode","duration":1800000,"Media":[{"videoResolution":"720","videoCodec":"h264","Part":[{"size":500000000}]}]},
-  {"ratingKey":"303","type":"episode","Media":[{"videoResolution":"1080","videoCodec":"hevc","duration":2400000,"Part":[{"size":700000000}]}]}
+  {"ratingKey": "301", "type": "episode", "duration": 1800000, "Media": [{"videoResolution": "720", "videoCodec": "h264", "Part": [{"size": 500000000}]}], "addedAt": 1733536000},
+  {"ratingKey": "302", "type": "episode", "duration": 1800000, "Media": [{"videoResolution": "720", "videoCodec": "h264", "Part": [{"size": 500000000}]}]},
+  {"ratingKey": "303", "type": "episode", "Media": [{"videoResolution": "1080", "videoCodec": "hevc", "duration": 2400000, "Part": [{"size": 700000000}]}], "addedAt": 1699840000}
 ]

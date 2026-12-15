@@ -1,9 +1,5 @@
 [
-  {"ratingKey":"101","type":"movie","title":"Toy Story","year":1995,"studio":"Pixar","contentRating":"G","duration":4860000,
-   "Media":[{"videoResolution":"1080","videoCodec":"h264","duration":4860000,"Part":[{"size":2000000000}]}]},
-  {"ratingKey":"102","type":"movie","title":"Up","year":2009,"studio":"Pixar","contentRating":"PG","duration":"5760000",
-   "Media":[{"videoResolution":"4k","videoCodec":"HEVC","Part":[{"size":"8000000000"}]},
-            {"videoResolution":"1080","videoCodec":"h264","Part":[{"size":3000000000}]}]},
-  {"ratingKey":"103","type":"movie","title":"Spirited Away","year":2001,"studio":"Studio Ghibli","contentRating":"PG",
-   "Media":[{"videoResolution":"sd","videoCodec":"mpeg4","duration":7500000,"Part":[{"size":1000000000}]}]}
+  {"ratingKey": "101", "type": "movie", "title": "Toy Story", "year": 1995, "studio": "Pixar", "contentRating": "G", "duration": 4860000, "Media": [{"videoResolution": "1080", "videoCodec": "h264", "duration": 4860000, "Part": [{"size": 2000000000}]}], "addedAt": 1734392800},
+  {"ratingKey": "102", "type": "movie", "title": "Up", "year": 2009, "studio": "Pixar", "contentRating": "PG", "duration": "5760000", "Media": [{"videoResolution": "4k", "videoCodec": "HEVC", "Part": [{"size": "8000000000"}]}, {"videoResolution": "1080", "videoCodec": "h264", "Part": [{"size": 3000000000}]}], "addedAt": 1734140800},
+  {"ratingKey": "103", "type": "movie", "title": "Spirited Away", "year": 2001, "studio": "Studio Ghibli", "contentRating": "PG", "Media": [{"videoResolution": "sd", "videoCodec": "mpeg4", "duration": 7500000, "Part": [{"size": 1000000000}]}], "addedAt": 1729216000}
 ]

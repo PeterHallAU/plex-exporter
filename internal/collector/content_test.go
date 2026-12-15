@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,13 +12,80 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-var contentConfig = Config{Content: true, ContentTopStudios: 1}
+var contentConfig = Config{Content: true, ContentTopStudios: 1, ContentWatchHistory: true}
+
+// testNow is the clock for content scans in tests; fixture timestamps are relative to it.
+var testNow = time.Unix(1734400000, 0)
 
 func TestContentScan(t *testing.T) {
 	srv := fakePlex(t, nil)
 	reg, c := newTestCollectorWith(t, srv.URL, contentConfig)
+	c.content.now = func() time.Time { return testNow }
 	if err := c.content.refresh(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+
+	lib := func(section, library, libType, itemType string) []string {
+		return []string{"item_type", itemType, "library", library, "library_type", libType, "section_id", section}
+	}
+	movies, episodes, tracks := lib("1", "Movies", "movie", "movie"), lib("2", "TV Shows", "show", "episode"), lib("3", "Music", "artist", "track")
+	extras := `
+# HELP plex_content_added_items Items added to a library within the last 24h, 7d or 30d, as of the last content scan.
+# TYPE plex_content_added_items gauge
+plex_content_added_items{` + with(movies, "window", "24h") + `} 1
+plex_content_added_items{` + with(movies, "window", "7d") + `} 2
+plex_content_added_items{` + with(movies, "window", "30d") + `} 2
+plex_content_added_items{` + with(episodes, "window", "24h") + `} 0
+plex_content_added_items{` + with(episodes, "window", "7d") + `} 0
+plex_content_added_items{` + with(episodes, "window", "30d") + `} 1
+plex_content_added_items{` + with(tracks, "window", "24h") + `} 0
+plex_content_added_items{` + with(tracks, "window", "7d") + `} 0
+plex_content_added_items{` + with(tracks, "window", "30d") + `} 0
+# HELP plex_content_extra_version_bytes Bytes used by every version of an item except its largest: what removing duplicates would free, from the last content scan.
+# TYPE plex_content_extra_version_bytes gauge
+plex_content_extra_version_bytes{` + with(movies) + `} 3e+09
+plex_content_extra_version_bytes{` + with(episodes) + `} 0
+plex_content_extra_version_bytes{` + with(tracks) + `} 0
+# HELP plex_content_last_played_bytes Bytes of items by when any user last played them, from the server's watch history at the last content scan.
+# TYPE plex_content_last_played_bytes gauge
+plex_content_last_played_bytes{` + with(movies, "last_played", "under_30d") + `} 2e+09
+plex_content_last_played_bytes{` + with(movies, "last_played", "30d_to_90d") + `} 0
+plex_content_last_played_bytes{` + with(movies, "last_played", "90d_to_1y") + `} 1e+09
+plex_content_last_played_bytes{` + with(movies, "last_played", "over_1y_or_never") + `} 1.1e+10
+plex_content_last_played_bytes{` + with(episodes, "last_played", "under_30d") + `} 0
+plex_content_last_played_bytes{` + with(episodes, "last_played", "30d_to_90d") + `} 5e+08
+plex_content_last_played_bytes{` + with(episodes, "last_played", "90d_to_1y") + `} 0
+plex_content_last_played_bytes{` + with(episodes, "last_played", "over_1y_or_never") + `} 1.2e+09
+plex_content_last_played_bytes{` + with(tracks, "last_played", "under_30d") + `} 0
+plex_content_last_played_bytes{` + with(tracks, "last_played", "30d_to_90d") + `} 0
+plex_content_last_played_bytes{` + with(tracks, "last_played", "90d_to_1y") + `} 0
+plex_content_last_played_bytes{` + with(tracks, "last_played", "over_1y_or_never") + `} 2e+07
+# HELP plex_content_last_played_items Items by when any user last played them, from the server's watch history at the last content scan.
+# TYPE plex_content_last_played_items gauge
+plex_content_last_played_items{` + with(movies, "last_played", "under_30d") + `} 1
+plex_content_last_played_items{` + with(movies, "last_played", "30d_to_90d") + `} 0
+plex_content_last_played_items{` + with(movies, "last_played", "90d_to_1y") + `} 1
+plex_content_last_played_items{` + with(movies, "last_played", "over_1y_or_never") + `} 1
+plex_content_last_played_items{` + with(episodes, "last_played", "under_30d") + `} 0
+plex_content_last_played_items{` + with(episodes, "last_played", "30d_to_90d") + `} 1
+plex_content_last_played_items{` + with(episodes, "last_played", "90d_to_1y") + `} 0
+plex_content_last_played_items{` + with(episodes, "last_played", "over_1y_or_never") + `} 2
+plex_content_last_played_items{` + with(tracks, "last_played", "under_30d") + `} 0
+plex_content_last_played_items{` + with(tracks, "last_played", "30d_to_90d") + `} 0
+plex_content_last_played_items{` + with(tracks, "last_played", "90d_to_1y") + `} 0
+plex_content_last_played_items{` + with(tracks, "last_played", "over_1y_or_never") + `} 2
+# HELP plex_content_multi_version_items Items with more than one version (for example 4K and 1080p copies), from the last content scan.
+# TYPE plex_content_multi_version_items gauge
+plex_content_multi_version_items{` + with(movies) + `} 1
+plex_content_multi_version_items{` + with(episodes) + `} 0
+plex_content_multi_version_items{` + with(tracks) + `} 0
+`
+	extraNames := []string{
+		"plex_content_added_items", "plex_content_extra_version_bytes", "plex_content_last_played_bytes",
+		"plex_content_last_played_items", "plex_content_multi_version_items",
+	}
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(extras), extraNames...); err != nil {
+		t.Error(err)
 	}
 
 	expected := `
@@ -95,6 +163,39 @@ plex_scrape_collector_success{collector="content"} 1
 	}
 	for _, p := range problems {
 		t.Errorf("lint: %s: %s", p.Metric, p.Text)
+	}
+}
+
+func TestContentWithoutWatchHistory(t *testing.T) {
+	srv := fakePlex(t, map[string]int{"/status/sessions/history/all": 500}) // must not be asked
+	reg, c := newTestCollectorWith(t, srv.URL, Config{Content: true})
+	if err := c.content.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := testutil.GatherAndCount(reg, "plex_content_last_played_items"); n != 0 {
+		t.Errorf("got %d last-played series with watch history off, want 0", n)
+	}
+}
+
+func TestContentFailsWithoutHistoryAccess(t *testing.T) {
+	srv := fakePlex(t, map[string]int{"/status/sessions/history/all": 401})
+	_, c := newTestCollectorWith(t, srv.URL, contentConfig)
+	err := c.content.refresh(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "watch history") {
+		t.Errorf("err = %v, want a watch history error", err)
+	}
+}
+
+func TestLastPlayedBucket(t *testing.T) {
+	day := int64(24 * 3600)
+	now := testNow.Unix()
+	for at, want := range map[int64]string{
+		0: "over_1y_or_never", now - day: "under_30d", now - 45*day: "30d_to_90d",
+		now - 200*day: "90d_to_1y", now - 400*day: "over_1y_or_never",
+	} {
+		if got := lastPlayedBucket(at, testNow); got != want {
+			t.Errorf("lastPlayedBucket(now-%dd) = %q, want %q", (now-at)/day, got, want)
+		}
 	}
 }
 
@@ -202,4 +303,19 @@ func TestDecadeOf(t *testing.T) {
 			t.Errorf("decadeOf(%d) = %q, want %q", year, got, want)
 		}
 	}
+}
+
+// with renders base plus extra label pairs (name, value, name, value, ...) in
+// the sorted order Prometheus uses, for use in expected metric text.
+func with(base []string, extra ...string) string {
+	pairs := append(slices.Clone(base), extra...)
+	labels := map[string]string{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		labels[pairs[i]] = pairs[i+1]
+	}
+	parts := make([]string, 0, len(labels))
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		parts = append(parts, k+`="`+labels[k]+`"`)
+	}
+	return strings.Join(parts, ",")
 }
