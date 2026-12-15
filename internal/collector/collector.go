@@ -33,6 +33,13 @@ type Config struct {
 	// SessionsByUser adds a "user" label to plex_sessions. Cardinality grows
 	// with the number of users who stream at the same time.
 	SessionsByUser bool
+	// Streams adds per-stream series (user, device, title, bandwidth,
+	// progress) for at most MaxStreams streams. Defaults to 20.
+	Streams    bool
+	MaxStreams int
+
+	// Updates reports whether a Plex Media Server update is available.
+	Updates bool
 
 	// LibraryConcurrency limits parallel item-count requests. Defaults to 4.
 	LibraryConcurrency int
@@ -53,10 +60,15 @@ type Config struct {
 }
 
 // subcollector gathers one group of metrics. It returns all of its metrics or
-// an error, never a partial set.
+// an error, never a partial set. info is the server's answer to GET /.
 type subcollector struct {
 	name    string
-	collect func(ctx context.Context) ([]prometheus.Metric, error)
+	collect func(ctx context.Context, info *plex.ServerInfo) ([]prometheus.Metric, error)
+}
+
+// scrapeOnly adapts a collect function that does not need the server info.
+func scrapeOnly(f func(ctx context.Context) ([]prometheus.Metric, error)) func(context.Context, *plex.ServerInfo) ([]prometheus.Metric, error) {
+	return func(ctx context.Context, _ *plex.ServerInfo) ([]prometheus.Metric, error) { return f(ctx) }
 }
 
 // Collector implements prometheus.Collector for one Plex server.
@@ -85,6 +97,19 @@ type Collector struct {
 	sessionsActive    *prometheus.Desc
 	sessions          *prometheus.Desc
 	sessionsBandwidth *prometheus.Desc
+	transcodes        *prometheus.Desc
+	transcodeCodecs   *prometheus.Desc
+
+	streamInfo      *prometheus.Desc
+	streamBandwidth *prometheus.Desc
+	streamBitrate   *prometheus.Desc
+	streamProgress  *prometheus.Desc
+	streamSpeed     *prometheus.Desc
+	streamsOmitted  *prometheus.Desc
+
+	updateAvailable *prometheus.Desc
+	updateInfo      *prometheus.Desc
+	updateChecked   *prometheus.Desc
 
 	hostCPU    *prometheus.Desc
 	processCPU *prometheus.Desc
@@ -102,6 +127,9 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	}
 	if cfg.LibraryConcurrency <= 0 {
 		cfg.LibraryConcurrency = 4
+	}
+	if cfg.MaxStreams <= 0 {
+		cfg.MaxStreams = 20
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -144,6 +172,25 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 			sessionLabels),
 		sessionsBandwidth: desc("sessions_bandwidth_bytes_per_second", "Bandwidth used by active sessions, by network location.",
 			[]string{"location"}),
+		transcodes: desc("transcode_sessions",
+			"Sessions being transcoded, by what is transcoded, whether video is decoded and encoded in hardware or software, and what happens to subtitles.",
+			[]string{"media_type", "transcode", "video_decoder", "video_encoder", "subtitles"}),
+		transcodeCodecs: desc("transcode_video_codecs", "Video transcodes by source and target codec.",
+			[]string{"source_codec", "target_codec"}),
+
+		streamInfo: desc("stream_info", "One series per active stream, describing it. Always 1. Only with --collector.sessions.streams.",
+			[]string{"session", "user", "device", "product", "platform", "media_type", "library", "title", "show", "episode",
+				"decision", "location", "resolution"}),
+		streamBandwidth: desc("stream_bandwidth_bytes_per_second", "Bandwidth reserved for a stream.", []string{"session"}),
+		streamBitrate:   desc("stream_media_bitrate_bytes_per_second", "Bitrate of the media version a stream is playing.", []string{"session"}),
+		streamProgress:  desc("stream_progress_ratio", "How far through its item a stream is (0-1).", []string{"session"}),
+		streamSpeed: desc("stream_transcode_speed_ratio",
+			"Transcode speed as a multiple of real time. Below 1 the client will buffer.", []string{"session"}),
+		streamsOmitted: desc("streams_omitted", "Active streams left out of the per-stream series because of --collector.sessions.max-streams.", nil),
+
+		updateAvailable: desc("server_update_available", "Whether Plex has found a newer Plex Media Server release.", nil),
+		updateInfo:      desc("server_update_info", "The newer release Plex has found. Always 1; present only when an update is available.", []string{"version"}),
+		updateChecked:   desc("server_update_last_checked_timestamp_seconds", "Unix time Plex last checked for updates.", nil),
 
 		hostCPU:    desc("host_cpu_utilization_ratio", "Host CPU utilization (0-1), from the server's latest resource sample.", nil),
 		processCPU: desc("process_cpu_utilization_ratio", "Plex process CPU utilization (0-1), from the server's latest resource sample.", nil),
@@ -155,19 +202,22 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 	}
 
 	if cfg.Library {
-		c.subs = append(c.subs, subcollector{"library", c.collectLibrary})
+		c.subs = append(c.subs, subcollector{"library", scrapeOnly(c.collectLibrary)})
 	}
 	if cfg.Sessions {
-		c.subs = append(c.subs, subcollector{"sessions", c.collectSessions})
+		c.subs = append(c.subs, subcollector{"sessions", scrapeOnly(c.collectSessions)})
 	}
 	if cfg.Resources {
-		c.subs = append(c.subs, subcollector{"resources", c.collectResources})
+		c.subs = append(c.subs, subcollector{"resources", scrapeOnly(c.collectResources)})
 	}
 	if cfg.Activities {
-		c.subs = append(c.subs, subcollector{"activities", c.collectActivities})
+		c.subs = append(c.subs, subcollector{"activities", scrapeOnly(c.collectActivities)})
+	}
+	if cfg.Updates {
+		c.subs = append(c.subs, subcollector{"updates", c.collectUpdates})
 	}
 	if cfg.Content {
-		c.subs = append(c.subs, subcollector{"content", c.content.collect})
+		c.subs = append(c.subs, subcollector{"content", scrapeOnly(c.content.collect)})
 	}
 	return c
 }
@@ -195,7 +245,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 		c.up, c.serverInfo, c.plexPass, c.transcoderVideoStreams, c.scrapeSuccess, c.scrapeDuration,
 		c.libraryItems, c.libraryUnwatched, c.libraryRefreshing, c.libraryLastScanned,
 		c.libraryLastAdded, c.libraryCollectionItems,
-		c.sessionsActive, c.sessions, c.sessionsBandwidth,
+		c.sessionsActive, c.sessions, c.sessionsBandwidth, c.transcodes, c.transcodeCodecs,
+		c.streamInfo, c.streamBandwidth, c.streamBitrate, c.streamProgress, c.streamSpeed, c.streamsOmitted,
+		c.updateAvailable, c.updateInfo, c.updateChecked,
 		c.hostCPU, c.processCPU, c.hostMem, c.processMem,
 		c.activitiesActive, c.activities,
 	} {
@@ -224,7 +276,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	for _, sub := range c.subs {
 		wg.Go(func() {
 			start := time.Now()
-			metrics, err := sub.collect(ctx)
+			metrics, err := sub.collect(ctx, info)
 			ch <- gauge(c.scrapeDuration, time.Since(start).Seconds(), sub.name)
 			if err != nil {
 				c.logger.Warn("collector failed", "collector", sub.name, "err", err)
@@ -399,74 +451,6 @@ func (c *Collector) countJob(d *prometheus.Desc, s plex.LibrarySection, t itemTy
 	}
 }
 
-// streamDecision classifies how the server is delivering a session.
-func streamDecision(s plex.Session) string {
-	t := s.TranscodeSession
-	if t == nil {
-		return "direct_play"
-	}
-	if t.VideoDecision == "transcode" || t.AudioDecision == "transcode" {
-		return "transcode"
-	}
-	return "direct_stream"
-}
-
-// sessionLocation returns "lan" or "wan" for a session.
-func sessionLocation(s plex.Session) string {
-	switch s.Session.Location {
-	case "lan", "wan":
-		return s.Session.Location
-	}
-	if s.Player.Local {
-		return "lan"
-	}
-	return "wan"
-}
-
-func orUnknown(s string) string {
-	if s == "" {
-		return "unknown"
-	}
-	return s
-}
-
-func (c *Collector) collectSessions(ctx context.Context) ([]prometheus.Metric, error) {
-	sessions, err := c.client.Sessions(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	type key struct{ mediaType, state, decision, location, user string }
-	counts := map[key]int{}
-	bandwidth := map[string]float64{"lan": 0, "wan": 0}
-	for _, s := range sessions {
-		k := key{
-			mediaType: orUnknown(s.Type),
-			state:     orUnknown(s.Player.State),
-			decision:  streamDecision(s),
-			location:  sessionLocation(s),
-		}
-		if c.cfg.SessionsByUser {
-			k.user = orUnknown(s.User.Title)
-		}
-		counts[k]++
-		bandwidth[k.location] += float64(s.Session.Bandwidth) * 125 // Plex reports kbit/s; 1 kbit/s = 125 B/s
-	}
-
-	metrics := []prometheus.Metric{gauge(c.sessionsActive, float64(len(sessions)))}
-	for k, n := range counts {
-		labels := []string{k.mediaType, k.state, k.decision, k.location}
-		if c.cfg.SessionsByUser {
-			labels = append(labels, k.user)
-		}
-		metrics = append(metrics, gauge(c.sessions, float64(n), labels...))
-	}
-	for loc, bps := range bandwidth {
-		metrics = append(metrics, gauge(c.sessionsBandwidth, bps, loc))
-	}
-	return metrics, nil
-}
-
 func (c *Collector) collectResources(ctx context.Context) ([]prometheus.Metric, error) {
 	stats, err := c.client.ResourceStats(ctx)
 	if err != nil || stats == nil {
@@ -511,4 +495,28 @@ func boolFloat(b bool) float64 {
 		return 1
 	}
 	return 0
+}
+
+// collectUpdates reports the update Plex last found. It does not ask Plex to
+// check again: Plex checks on its own schedule.
+func (c *Collector) collectUpdates(ctx context.Context, info *plex.ServerInfo) ([]prometheus.Metric, error) {
+	st, err := c.client.UpdateStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var metrics []prometheus.Metric
+	if st.CheckedAt > 0 {
+		metrics = append(metrics, gauge(c.updateChecked, float64(st.CheckedAt)))
+	}
+	newer := ""
+	for _, r := range st.Releases {
+		if r.Version != "" && r.Version != info.Version {
+			newer = r.Version
+			break
+		}
+	}
+	if newer == "" {
+		return append(metrics, gauge(c.updateAvailable, 0)), nil
+	}
+	return append(metrics, gauge(c.updateAvailable, 1), gauge(c.updateInfo, 1, newer)), nil
 }

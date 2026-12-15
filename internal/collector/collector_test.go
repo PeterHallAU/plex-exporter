@@ -39,6 +39,7 @@ func fakePlex(t *testing.T, fail map[string]int) *httptest.Server {
 		"/status/sessions":      "sessions.json",
 		"/statistics/resources": "resources.json",
 		"/activities":           "activities.json",
+		"/updater/status":       "updater_status.json",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Plex-Token") != testToken {
@@ -84,7 +85,6 @@ func serveSectionAll(t *testing.T, w http.ResponseWriter, r *http.Request, key s
 	q := r.URL.Query()
 	typ := q.Get("type")
 	size, _ := strconv.Atoi(q.Get("X-Plex-Container-Size"))
-	start, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
 	switch {
 	case q.Get("X-Plex-Container-Size") == "0":
 		k := key + ":" + typ
@@ -106,16 +106,25 @@ func serveSectionAll(t *testing.T, w http.ResponseWriter, r *http.Request, key s
 		}
 		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"size":1,"Metadata":[{"addedAt":%d}]}}`, at)
 	default:
-		var items []json.RawMessage
-		if err := json.Unmarshal(readFixture(t, "items_"+key+"_"+typ+".json"), &items); err != nil {
-			t.Errorf("fixture items_%s_%s.json: %v", key, typ, err)
-		}
-		page := items[min(start, len(items)):min(start+size, len(items))]
-		b, _ := json.Marshal(map[string]any{"MediaContainer": map[string]any{
-			"size": len(page), "totalSize": len(items), "Metadata": page,
-		}})
-		_, _ = w.Write(b)
+		servePaged(t, w, r, "items_"+key+"_"+typ+".json")
 	}
+}
+
+// servePaged answers with the page of the JSON array in fixture that the
+// request's X-Plex-Container-Start and -Size ask for.
+func servePaged(t *testing.T, w http.ResponseWriter, r *http.Request, fixture string) {
+	q := r.URL.Query()
+	size, _ := strconv.Atoi(q.Get("X-Plex-Container-Size"))
+	start, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
+	var items []json.RawMessage
+	if err := json.Unmarshal(readFixture(t, fixture), &items); err != nil {
+		t.Errorf("fixture %s: %v", fixture, err)
+	}
+	page := items[min(start, len(items)):min(start+size, len(items))]
+	b, _ := json.Marshal(map[string]any{"MediaContainer": map[string]any{
+		"size": len(page), "totalSize": len(items), "Metadata": page,
+	}})
+	_, _ = w.Write(b)
 }
 
 func readFixture(t *testing.T, name string) []byte {
