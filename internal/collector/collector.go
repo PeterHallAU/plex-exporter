@@ -198,7 +198,7 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 			[]string{"session", "user", "device", "product", "platform", "media_type", "library", "title", "show", "episode",
 				"decision", "location", "resolution"}),
 		streamBandwidth: desc("stream_bandwidth_bytes_per_second", "Bandwidth reserved for a stream.", []string{"session"}),
-		streamBitrate:   desc("stream_media_bitrate_bytes_per_second", "Bitrate of the media version a stream is playing.", []string{"session"}),
+		streamBitrate:   desc("stream_media_bitrate_bytes_per_second", "Bitrate of the media a stream is playing. For a transcode, the transcoded output.", []string{"session"}),
 		streamProgress:  desc("stream_progress_ratio", "How far through its item a stream is (0-1).", []string{"session"}),
 		streamSpeed: desc("stream_transcode_speed_ratio",
 			"Transcode speed as a multiple of real time. Below 1 the client will buffer.", []string{"session"}),

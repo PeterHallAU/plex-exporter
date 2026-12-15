@@ -63,7 +63,7 @@ plex_stream_bandwidth_bytes_per_second{session="s2"} 500000
 plex_stream_info{decision="direct_stream",device="Kitchen Speaker",episode="",library="Music",location="lan",media_type="track",platform="unknown",product="unknown",resolution="unknown",session="13",show="",title="Song",user="alice"} 1
 plex_stream_info{decision="direct_play",device="Living Room TV",episode="S01E02",library="TV Shows",location="lan",media_type="episode",platform="webOS",product="Plex for LG",resolution="1080",session="s1",show="Some Show",title="Pilot",user="alice"} 1
 plex_stream_info{decision="transcode",device="Bob's iPhone",episode="",library="Movies",location="wan",media_type="movie",platform="iOS",product="Plex for iOS",resolution="4k",session="s2",show="",title="A Movie",user="bob"} 1
-# HELP plex_stream_media_bitrate_bytes_per_second Bitrate of the media version a stream is playing.
+# HELP plex_stream_media_bitrate_bytes_per_second Bitrate of the media a stream is playing. For a transcode, the transcoded output.
 # TYPE plex_stream_media_bitrate_bytes_per_second gauge
 plex_stream_media_bitrate_bytes_per_second{session="s1"} 1e+06
 plex_stream_media_bitrate_bytes_per_second{session="s2"} 5e+06

@@ -197,9 +197,9 @@ The counters live in memory and restart from zero when the exporter restarts. Pr
 
 | Metric | Labels | Description |
 |---|---|---|
-| `plex_stream_info` | `session`, `user`, `device`, `product`, `platform`, `media_type`, `library`, `title`, `show`, `episode`, `decision`, `location`, `resolution` | Describes the stream. Always `1`. Join on `session` for the metrics below. |
+| `plex_stream_info` | `session`, `user`, `device`, `product`, `platform`, `media_type`, `library`, `title`, `show`, `episode`, `decision`, `location`, `resolution` | Describes the stream. Always `1`. Join on `session` for the metrics below. For a transcode, `resolution` is the transcoded output's. |
 | `plex_stream_bandwidth_bytes_per_second` | `session` | Bandwidth reserved for the stream. |
-| `plex_stream_media_bitrate_bytes_per_second` | `session` | Bitrate of the media version being played. |
+| `plex_stream_media_bitrate_bytes_per_second` | `session` | Bitrate of the media being played. For a transcode, this is the transcoded output, not the source file. |
 | `plex_stream_progress_ratio` | `session` | How far through the item the stream is, 0–1. |
 | `plex_stream_transcode_speed_ratio` | `session` | Transcode speed as a multiple of real time. Below 1 the client will buffer. |
 | `plex_streams_omitted` | | Streams left out because of the limit. |

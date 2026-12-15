@@ -106,4 +106,9 @@ Tests use `httptest` servers and the fixtures in `internal/collector/testdata`. 
 - `/statistics/bandwidth?timespan=6` returns per-device samples (`at`, `accountID`, `deviceID`, `lan`, `bytes`); Plex Pass only.
 - `/updater/status` returns `checkedAt` and any `Release` Plex has found; it never triggers a check.
 - `/status/sessions/history/all` accepts `sort=viewedAt:desc` and a `viewedAt>=<unix>` filter (sent as the query key `viewedAt>`).
-- Confirmed against a live server: sessions, `/statistics/bandwidth`, `/updater/status`, library counts and collections, resources and activities. Not yet confirmed: the `TranscodeSession` detail fields, the watch-history filter and the per-stream fields. When you can, confirm them with a real response and update the fixtures.
+- All endpoints and fields used here have been confirmed against a live server (sessions including transcodes, bandwidth, updater status, watch history, library listings, resources, activities). Things learned from it:
+  - Music sessions send an empty `Session` object (no `id`, `bandwidth` or `location`) and often no `Media.bitrate`. Fall back to `sessionKey` and `Player.local`, and leave out series whose value Plex does not report rather than emitting 0.
+  - During a transcode, a session's `Media` describes the transcoded output (e.g. `SD`, the target bitrate), not the source file.
+  - `TranscodeSession.speed` arrives as a float32 rendered in JSON, e.g. `9.600000381469727`.
+  - Video can be transcoded to the same codec (`hevc` → `hevc`) when Plex lowers the resolution.
+- When Plex changes, confirm fields with a real response (personal data removed) and update the fixtures.
