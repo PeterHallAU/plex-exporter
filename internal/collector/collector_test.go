@@ -171,10 +171,10 @@ func TestCollectAll(t *testing.T) {
 	reg := newTestCollector(t, srv.URL, allCollectors)
 
 	expected := `
-# HELP plex_activities Running background activities by type.
+# HELP plex_activities Running background activities by kind.
 # TYPE plex_activities gauge
-plex_activities{type="library.update.section"} 2
-plex_activities{type="media.generate.bif"} 1
+plex_activities{activity="library.update.section"} 2
+plex_activities{activity="media.generate.bif"} 1
 # HELP plex_activities_active Number of running background activities.
 # TYPE plex_activities_active gauge
 plex_activities_active 3

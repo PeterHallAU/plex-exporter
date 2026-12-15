@@ -70,7 +70,7 @@ func parseFlags(args []string) (*options, error) {
 	o := &options{}
 	fs := flag.NewFlagSet("plex-exporter", flag.ContinueOnError)
 
-	fs.StringVar(&o.listenAddress, "web.listen-address", envString("WEB_LISTEN_ADDRESS", ":9594"), "Address to serve metrics on. Env: WEB_LISTEN_ADDRESS")
+	fs.StringVar(&o.listenAddress, "web.listen-address", envString("WEB_LISTEN_ADDRESS", ":10065"), "Address to serve metrics on. Env: WEB_LISTEN_ADDRESS")
 	fs.StringVar(&o.metricsPath, "web.telemetry-path", envString("WEB_TELEMETRY_PATH", "/metrics"), "Path to serve metrics under. Env: WEB_TELEMETRY_PATH")
 	fs.StringVar(&o.logLevel, "log.level", envString("LOG_LEVEL", "info"), "Log level: debug, info, warn, error. Env: LOG_LEVEL")
 	fs.StringVar(&o.logFormat, "log.format", envString("LOG_FORMAT", "text"), "Log format: text or json. Env: LOG_FORMAT")
@@ -226,7 +226,7 @@ func buildInfo() prometheus.Collector {
 	g := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "plex_exporter_build_info",
 		Help: "Build information for plex-exporter. Always 1.",
-	}, []string{"version", "commit", "goversion"})
+	}, []string{"version", "revision", "goversion"})
 	g.WithLabelValues(version, commit, runtime.Version()).Set(1)
 	return g
 }

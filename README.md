@@ -21,7 +21,7 @@ You need a Plex authentication token. See Plex's guide, [Finding an authenticati
 Images for `linux/amd64` and `linux/arm64` are published to GitHub Container Registry for each release:
 
 ```sh
-docker run -d --name plex-exporter -p 9594:9594 \
+docker run -d --name plex-exporter -p 10065:10065 \
   -e PLEX_URL=http://plex.local:32400 \
   -e PLEX_TOKEN=your-token \
   ghcr.io/peterhallau/plex-exporter:latest
@@ -37,7 +37,7 @@ services:
     image: ghcr.io/peterhallau/plex-exporter:latest
     restart: unless-stopped
     ports:
-      - "9594:9594"
+      - "10065:10065"
     environment:
       PLEX_URL: http://plex:32400
       PLEX_TOKEN_FILE: /run/secrets/plex_token
@@ -59,7 +59,7 @@ go install github.com/PeterHallAU/plex-exporter/cmd/plex-exporter@latest
 PLEX_URL=http://localhost:32400 PLEX_TOKEN=your-token plex-exporter
 ```
 
-Then open <http://localhost:9594/metrics>.
+Then open <http://localhost:10065/metrics>.
 
 ## Configuration
 
@@ -75,7 +75,7 @@ Every flag can also be set with the environment variable shown. Flags take prece
 | `--plex.timeout` | `PLEX_TIMEOUT` | `10s` | Time limit for all Plex requests made during one scrape. Keep it below your Prometheus `scrape_timeout`. |
 | `--plex.ca-file` | `PLEX_CA_FILE` | | PEM file of a CA to trust for Plex, in addition to the system's. See [TLS](#tls). |
 | `--plex.insecure-skip-verify` | `PLEX_INSECURE_SKIP_VERIFY` | `false` | Skip TLS certificate checks. See [TLS](#tls). |
-| `--web.listen-address` | `WEB_LISTEN_ADDRESS` | `:9594` | Address to listen on. |
+| `--web.listen-address` | `WEB_LISTEN_ADDRESS` | `:10065` | Address to listen on. |
 | `--web.telemetry-path` | `WEB_TELEMETRY_PATH` | `/metrics` | Path for metrics. |
 | `--log.level` | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `--log.format` | `LOG_FORMAT` | `text` | `text` or `json`. |
@@ -121,7 +121,7 @@ scrape_configs:
     scrape_interval: 30s
     scrape_timeout: 15s
     static_configs:
-      - targets: ["plex-exporter:9594"]
+      - targets: ["plex-exporter:10065"]
 ```
 
 Run one exporter per Plex server. The `instance` label tells servers apart.
@@ -143,7 +143,7 @@ Run one exporter per Plex server. The `instance` label tells servers apart.
 | `plex_host_memory_utilization_ratio` | | Host memory use, 0–1. |
 | `plex_process_memory_utilization_ratio` | | Plex process memory use, 0–1. |
 | `plex_activities_active` | | Background tasks running. |
-| `plex_activities` | `type` | Background tasks running, by type. |
+| `plex_activities` | `activity` | Background tasks running, by kind, e.g. `library.update.section`. |
 
 ### Playback
 
@@ -176,7 +176,7 @@ Run one exporter per Plex server. The `instance` label tells servers apart.
 |---|---|---|
 | `plex_scrape_collector_success` | `collector` | `1` if a collector succeeded on the last scrape. |
 | `plex_scrape_collector_duration_seconds` | `collector` | How long each collector took. |
-| `plex_exporter_build_info` | `version`, `commit`, `goversion` | Exporter build. Always `1`. |
+| `plex_exporter_build_info` | `version`, `revision`, `goversion` | Exporter build. Always `1`. |
 
 The standard `go_*` and `process_*` metrics for the exporter itself are also exported.
 

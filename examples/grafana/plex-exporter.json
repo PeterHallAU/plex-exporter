@@ -1416,8 +1416,8 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (type) (plex_activities{job=~\"$job\", instance=~\"$instance\"})",
-          "legendFormat": "{{type}}"
+          "expr": "sum by (activity) (plex_activities{job=~\"$job\", instance=~\"$instance\"})",
+          "legendFormat": "{{activity}}"
         }
       ],
       "fieldConfig": {

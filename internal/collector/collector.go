@@ -216,7 +216,7 @@ func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
 		processMem: desc("process_memory_utilization_ratio", "Plex process memory utilization (0-1), from the server's latest resource sample.", nil),
 
 		activitiesActive: desc("activities_active", "Number of running background activities.", nil),
-		activities:       desc("activities", "Running background activities by type.", []string{"type"}),
+		activities:       desc("activities", "Running background activities by kind.", []string{"activity"}),
 	}
 
 	if cfg.Library {
