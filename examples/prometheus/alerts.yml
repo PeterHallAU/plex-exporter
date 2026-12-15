@@ -1,0 +1,80 @@
+# Example Prometheus alert rules for plex-exporter.
+# Load with `rule_files: [alerts.yml]` in prometheus.yml, then tune the
+# thresholds and `for` durations to your server. The job name is assumed to
+# be "plex", as in the README's scrape config.
+groups:
+  - name: plex
+    rules:
+      - alert: PlexExporterDown
+        expr: up{job="plex"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: plex-exporter on {{ $labels.instance }} is not being scraped
+          description: Prometheus cannot reach the exporter. Check the container or service.
+
+      - alert: PlexDown
+        expr: plex_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Plex Media Server behind {{ $labels.instance }} is not responding
+          description: The exporter is running but Plex did not answer. Check the server, the URL and the token.
+
+      - alert: PlexCollectorFailing
+        expr: plex_scrape_collector_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: plex-exporter collector {{ $labels.collector }} is failing on {{ $labels.instance }}
+          description: >-
+            The exporter log says why. Resources and bandwidth need Plex Pass and the owner's token;
+            turn them off with --collector.resources=false or --collector.bandwidth=false if you lack either.
+
+      - alert: PlexContentScanStale
+        expr: time() - plex_content_last_success_timestamp_seconds > 3 * 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: No successful content scan of {{ $labels.instance }} in 3 hours
+          description: Content metrics are out of date. If scans time out, raise --collector.content.timeout.
+
+      - alert: PlexUpdateAvailable
+        expr: plex_server_update_info == 1
+        for: 1d
+        labels:
+          severity: info
+        annotations:
+          summary: Plex Media Server {{ $labels.version }} is available for {{ $labels.instance }}
+
+      - alert: PlexSoftwareTranscoding
+        expr: sum by (instance) (plex_transcode_sessions{video_encoder="software"}) > 0
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: Plex on {{ $labels.instance }} is transcoding video in software
+          description: >-
+            If you expect hardware transcoding, check that Plex can see the GPU and that
+            "Use hardware acceleration when available" is on.
+
+      - alert: PlexTranscodeTooSlow
+        # Needs --collector.sessions.streams.
+        expr: plex_stream_transcode_speed_ratio < 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: A transcode on {{ $labels.instance }} is slower than real time
+          description: Stream {{ $labels.session }} is transcoding at {{ $value | printf "%.2f" }}x, so the client will buffer.
+
+      - alert: PlexHostCPUHigh
+        expr: plex_host_cpu_utilization_ratio > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The Plex host {{ $labels.instance }} has been above 90% CPU for 15 minutes

@@ -1,0 +1,5 @@
+{"MediaContainer":{"size":3,"Directory":[
+  {"key":"1","title":"Movies","type":"movie","refreshing":false,"scannedAt":1734200000,"updatedAt":1734100000},
+  {"key":"2","title":"TV Shows","type":"show","refreshing":true,"scannedAt":1734200100},
+  {"key":"3","title":"Music","type":"artist","refreshing":"0","scannedAt":"1734200200"}
+]}}

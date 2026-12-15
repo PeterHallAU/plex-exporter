@@ -1,0 +1,3 @@
+# Request a review from the maintainer on every pull request.
+# GitHub does not ask authors to review their own pull requests.
+* @PeterHallAU
