@@ -11,6 +11,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/plex-exporter /plex-exporter
+COPY LICENSE NOTICE /usr/share/doc/plex-exporter/
+LABEL org.opencontainers.image.licenses="Apache-2.0"
 EXPOSE 9594
 USER nonroot:nonroot
 ENTRYPOINT ["/plex-exporter"]

@@ -302,3 +302,13 @@ make docker   # builds the container image
 Push a tag such as `v1.2.3`. The release workflow runs the tests, then builds the image for amd64 and arm64 and pushes it to `ghcr.io/peterhallau/plex-exporter`. GitHub makes a new package private; to let others pull it, open the package's settings on GitHub and change its visibility to public.
 
 See [AGENTS.md](AGENTS.md) for the project layout and conventions.
+
+## How this was built
+
+Much of this code was written with an AI coding assistant (Claude), under my direction and review. It was written from Plex's API rather than copied from other projects, and is tested with unit tests, CI and a live Plex Media Server. Please open an issue if something doesn't match what your server returns.
+
+## Licence
+
+Copyright 2026 Peter Hall. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+The software is provided "as is", without warranties or conditions of any kind; see sections 7 and 8 of the licence. Plex is a trademark of Plex, Inc. This project is not affiliated with or endorsed by Plex.

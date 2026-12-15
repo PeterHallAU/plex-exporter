@@ -106,4 +106,4 @@ Tests use `httptest` servers and the fixtures in `internal/collector/testdata`. 
 - `/statistics/bandwidth?timespan=6` returns per-device samples (`at`, `accountID`, `deviceID`, `lan`, `bytes`); Plex Pass only.
 - `/updater/status` returns `checkedAt` and any `Release` Plex has found; it never triggers a check.
 - `/status/sessions/history/all` accepts `sort=viewedAt:desc` and a `viewedAt>=<unix>` filter (sent as the query key `viewedAt>`).
-- Several of these fields were added without checking them against a live server. When you can, confirm them with a real response and update the fixtures.
+- Confirmed against a live server: sessions, `/statistics/bandwidth`, `/updater/status`, library counts and collections, resources and activities. Not yet confirmed: the `TranscodeSession` detail fields, the watch-history filter and the per-stream fields. When you can, confirm them with a real response and update the fixtures.
