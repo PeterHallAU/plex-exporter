@@ -1,0 +1,254 @@
+// Command plex-exporter serves Prometheus metrics for a Plex Media Server.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/PeterHallAU/plex-exporter/internal/collector"
+	"github.com/PeterHallAU/plex-exporter/internal/plex"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// Set at build time with -ldflags "-X main.version=... -X main.commit=...".
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
+type options struct {
+	listenAddress string
+	metricsPath   string
+	logLevel      string
+	logFormat     string
+
+	plexURL            string
+	plexToken          string
+	plexTokenFile      string
+	timeout            time.Duration
+	insecureSkipVerify bool
+
+	collector collector.Config
+}
+
+func main() {
+	opts, err := parseFlags(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := run(opts); err != nil {
+		fmt.Fprintln(os.Stderr, "plex-exporter:", err)
+		os.Exit(1)
+	}
+}
+
+// parseFlags reads options from args, falling back to PLEX_EXPORTER_* style
+// environment variables for each flag's default.
+func parseFlags(args []string) (*options, error) {
+	o := &options{}
+	fs := flag.NewFlagSet("plex-exporter", flag.ContinueOnError)
+
+	fs.StringVar(&o.listenAddress, "web.listen-address", envString("WEB_LISTEN_ADDRESS", ":9594"), "Address to serve metrics on. Env: WEB_LISTEN_ADDRESS")
+	fs.StringVar(&o.metricsPath, "web.telemetry-path", envString("WEB_TELEMETRY_PATH", "/metrics"), "Path to serve metrics under. Env: WEB_TELEMETRY_PATH")
+	fs.StringVar(&o.logLevel, "log.level", envString("LOG_LEVEL", "info"), "Log level: debug, info, warn, error. Env: LOG_LEVEL")
+	fs.StringVar(&o.logFormat, "log.format", envString("LOG_FORMAT", "text"), "Log format: text or json. Env: LOG_FORMAT")
+
+	fs.StringVar(&o.plexURL, "plex.url", envString("PLEX_URL", "http://localhost:32400"), "Plex Media Server base URL. Env: PLEX_URL")
+	fs.StringVar(&o.plexToken, "plex.token", envString("PLEX_TOKEN", ""), "Plex authentication token. Prefer --plex.token-file or the env var, since flags are visible in the process list. Env: PLEX_TOKEN")
+	fs.StringVar(&o.plexTokenFile, "plex.token-file", envString("PLEX_TOKEN_FILE", ""), "File holding the Plex token. Env: PLEX_TOKEN_FILE")
+	fs.DurationVar(&o.timeout, "plex.timeout", envDuration("PLEX_TIMEOUT", 10*time.Second), "Time limit for one scrape of Plex. Env: PLEX_TIMEOUT")
+	fs.BoolVar(&o.insecureSkipVerify, "plex.insecure-skip-verify", envBool("PLEX_INSECURE_SKIP_VERIFY", false), "Skip TLS certificate checks for Plex. Env: PLEX_INSECURE_SKIP_VERIFY")
+
+	fs.BoolVar(&o.collector.Library, "collector.library", envBool("COLLECTOR_LIBRARY", true), "Collect library item counts. Env: COLLECTOR_LIBRARY")
+	fs.BoolVar(&o.collector.Sessions, "collector.sessions", envBool("COLLECTOR_SESSIONS", true), "Collect playback sessions. Env: COLLECTOR_SESSIONS")
+	fs.BoolVar(&o.collector.SessionsByUser, "collector.sessions.by-user", envBool("COLLECTOR_SESSIONS_BY_USER", false), "Add a user label to plex_sessions. Env: COLLECTOR_SESSIONS_BY_USER")
+	fs.BoolVar(&o.collector.Resources, "collector.resources", envBool("COLLECTOR_RESOURCES", true), "Collect host and process CPU and memory use. Env: COLLECTOR_RESOURCES")
+	fs.BoolVar(&o.collector.Activities, "collector.activities", envBool("COLLECTOR_ACTIVITIES", true), "Collect background activities. Env: COLLECTOR_ACTIVITIES")
+	fs.IntVar(&o.collector.LibraryConcurrency, "collector.library.concurrency", envInt("COLLECTOR_LIBRARY_CONCURRENCY", 4), "Parallel requests when counting library items. Env: COLLECTOR_LIBRARY_CONCURRENCY")
+
+	showVersion := fs.Bool("version", false, "Print version and exit.")
+
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if *showVersion {
+		fmt.Printf("plex-exporter %s (commit %s, %s)\n", version, commit, runtime.Version())
+		os.Exit(0)
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if o.plexTokenFile != "" {
+		b, err := os.ReadFile(o.plexTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading token file: %w", err)
+		}
+		o.plexToken = strings.TrimSpace(string(b))
+	}
+	o.collector.Timeout = o.timeout
+	return o, nil
+}
+
+func newLogger(level, format string) (*slog.Logger, error) {
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(level)); err != nil {
+		return nil, fmt.Errorf("invalid log level %q", level)
+	}
+	hopts := &slog.HandlerOptions{Level: lvl}
+	switch format {
+	case "text":
+		return slog.New(slog.NewTextHandler(os.Stderr, hopts)), nil
+	case "json":
+		return slog.New(slog.NewJSONHandler(os.Stderr, hopts)), nil
+	default:
+		return nil, fmt.Errorf("invalid log format %q", format)
+	}
+}
+
+func run(o *options) error {
+	logger, err := newLogger(o.logLevel, o.logFormat)
+	if err != nil {
+		return err
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if o.insecureSkipVerify {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // opt-in for self-signed Plex certificates
+	}
+	client, err := plex.NewClient(o.plexURL, o.plexToken, "plex-exporter/"+version, &http.Client{Transport: transport})
+	if err != nil {
+		return err
+	}
+	if o.plexToken == "" {
+		logger.Warn("no Plex token set; this only works if Plex allows unauthenticated access from this network")
+	}
+
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(
+		collector.New(client, o.collector, logger),
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		buildInfo(),
+	)
+
+	mux := http.NewServeMux()
+	mux.Handle(o.metricsPath, promhttp.HandlerFor(reg, promhttp.HandlerOpts{
+		ErrorLog:      slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ErrorHandling: promhttp.ContinueOnError,
+	}))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = landingPage.Execute(w, map[string]string{"Version": version, "MetricsPath": o.metricsPath})
+	})
+
+	srv := &http.Server{
+		Addr:              o.listenAddress,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("starting plex-exporter", "version", version, "listen", o.listenAddress, "plex_url", o.plexURL)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+	logger.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
+func buildInfo() prometheus.Collector {
+	g := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "plex_exporter_build_info",
+		Help: "Build information for plex-exporter. Always 1.",
+	}, []string{"version", "commit", "goversion"})
+	g.WithLabelValues(version, commit, runtime.Version()).Set(1)
+	return g
+}
+
+var landingPage = template.Must(template.New("landing").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Plex Exporter</title></head>
+<body>
+<h1>Plex Exporter</h1>
+<p>Version {{.Version}}</p>
+<ul>
+<li><a href="{{.MetricsPath}}">Metrics</a></li>
+<li><a href="/healthz">Health</a></li>
+</ul>
+</body>
+</html>
+`))
+
+func envString(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	if v, ok := os.LookupEnv(key); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid boolean %s=%q\n", key, v)
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, ok := os.LookupEnv(key); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid integer %s=%q\n", key, v)
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v, ok := os.LookupEnv(key); ok {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid duration %s=%q\n", key, v)
+	}
+	return def
+}

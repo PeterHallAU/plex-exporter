@@ -1,0 +1,172 @@
+package plex
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Plex's JSON API is not consistent about scalar types: the same field can be
+// a number on one server version and a quoted string on another. The types
+// below accept both forms so a server upgrade does not break decoding.
+
+// Int is an integer that may be encoded as a JSON number or string.
+type Int int64
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (i *Int) UnmarshalJSON(b []byte) error {
+	s, ok, err := scalarString(b)
+	if err != nil || !ok {
+		return err
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		*i = Int(n)
+		return nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return fmt.Errorf("plex: cannot decode %q as integer", s)
+	}
+	*i = Int(f)
+	return nil
+}
+
+// Float is a floating point number that may be encoded as a JSON number or string.
+type Float float64
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (f *Float) UnmarshalJSON(b []byte) error {
+	s, ok, err := scalarString(b)
+	if err != nil || !ok {
+		return err
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return fmt.Errorf("plex: cannot decode %q as float", s)
+	}
+	*f = Float(v)
+	return nil
+}
+
+// Bool is a boolean that may be encoded as true/false, 1/0, or a string of either.
+type Bool bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (v *Bool) UnmarshalJSON(b []byte) error {
+	s, ok, err := scalarString(b)
+	if err != nil || !ok {
+		return err
+	}
+	switch strings.ToLower(s) {
+	case "1", "true":
+		*v = true
+	case "0", "false":
+		*v = false
+	default:
+		return fmt.Errorf("plex: cannot decode %q as bool", s)
+	}
+	return nil
+}
+
+// scalarString returns the raw text of a JSON scalar with any quotes removed.
+// ok is false for null and empty strings, which leave the target at its zero value.
+func scalarString(b []byte) (s string, ok bool, err error) {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		return "", false, nil
+	}
+	if b[0] == '"' {
+		if err := json.Unmarshal(b, &s); err != nil {
+			return "", false, err
+		}
+		s = strings.TrimSpace(s)
+		return s, s != "", nil
+	}
+	return string(b), true, nil
+}
+
+// envelope is the top-level wrapper of every Plex JSON response.
+type envelope[T any] struct {
+	MediaContainer T `json:"MediaContainer"`
+}
+
+// ServerInfo is the server description returned by GET /.
+type ServerInfo struct {
+	FriendlyName                  string `json:"friendlyName"`
+	MachineIdentifier             string `json:"machineIdentifier"`
+	Version                       string `json:"version"`
+	Platform                      string `json:"platform"`
+	PlatformVersion               string `json:"platformVersion"`
+	MyPlexSubscription            Bool   `json:"myPlexSubscription"`
+	TranscoderActiveVideoSessions Int    `json:"transcoderActiveVideoSessions"`
+}
+
+// LibrarySection is one library returned by GET /library/sections.
+type LibrarySection struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Type       string `json:"type"`
+	Refreshing Bool   `json:"refreshing"`
+	ScannedAt  Int    `json:"scannedAt"`
+	UpdatedAt  Int    `json:"updatedAt"`
+}
+
+// Session is one active playback returned by GET /status/sessions.
+type Session struct {
+	Type             string            `json:"type"`
+	Title            string            `json:"title"`
+	GrandparentTitle string            `json:"grandparentTitle"`
+	User             SessionUser       `json:"User"`
+	Player           SessionPlayer     `json:"Player"`
+	Session          SessionDetail     `json:"Session"`
+	TranscodeSession *TranscodeSession `json:"TranscodeSession"`
+}
+
+// SessionUser identifies who is watching.
+type SessionUser struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// SessionPlayer describes the client device.
+type SessionPlayer struct {
+	State    string `json:"state"`
+	Product  string `json:"product"`
+	Platform string `json:"platform"`
+	Local    Bool   `json:"local"`
+}
+
+// SessionDetail carries network details of a session.
+type SessionDetail struct {
+	ID        string `json:"id"`
+	Bandwidth Int    `json:"bandwidth"` // kilobits per second
+	Location  string `json:"location"`  // "lan" or "wan"
+}
+
+// TranscodeSession is present when the server is transcoding or remuxing a stream.
+type TranscodeSession struct {
+	VideoDecision string `json:"videoDecision"` // "transcode", "copy" or empty
+	AudioDecision string `json:"audioDecision"`
+	Throttled     Bool   `json:"throttled"`
+}
+
+// ResourceStats is one sample from GET /statistics/resources.
+// Utilization values are percentages (0-100).
+type ResourceStats struct {
+	At                       Int   `json:"at"`
+	Timespan                 Int   `json:"timespan"`
+	HostCPUUtilization       Float `json:"hostCpuUtilization"`
+	ProcessCPUUtilization    Float `json:"processCpuUtilization"`
+	HostMemoryUtilization    Float `json:"hostMemoryUtilization"`
+	ProcessMemoryUtilization Float `json:"processMemoryUtilization"`
+}
+
+// Activity is one background task returned by GET /activities.
+type Activity struct {
+	UUID     string `json:"uuid"`
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Progress Int    `json:"progress"`
+}

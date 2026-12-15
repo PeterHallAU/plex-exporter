@@ -1,0 +1,16 @@
+{"MediaContainer":{"size":3,"Metadata":[
+  {"type":"episode","title":"Pilot","grandparentTitle":"Some Show",
+   "User":{"id":"1","title":"alice"},
+   "Player":{"state":"playing","product":"Plex Web","platform":"Chrome","local":true},
+   "Session":{"id":"s1","bandwidth":10000,"location":"lan"}},
+  {"type":"movie","title":"A Movie",
+   "User":{"id":"2","title":"bob"},
+   "Player":{"state":"paused","local":false},
+   "Session":{"id":"s2","bandwidth":4000,"location":"wan"},
+   "TranscodeSession":{"key":"/transcode/sessions/x","videoDecision":"transcode","audioDecision":"copy","throttled":false}},
+  {"type":"track","title":"Song",
+   "User":{"id":"1","title":"alice"},
+   "Player":{"state":"playing","local":"1"},
+   "Session":{"id":"s3","bandwidth":"320"},
+   "TranscodeSession":{"audioDecision":"copy"}}
+]}}

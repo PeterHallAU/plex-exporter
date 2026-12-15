@@ -1,0 +1,383 @@
+// Package collector turns Plex Media Server state into Prometheus metrics.
+//
+// Plex is queried synchronously on every scrape: there is no background
+// polling and no cache, so the metrics are always as fresh as the scrape.
+package collector
+
+import (
+	"context"
+	"log/slog"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/PeterHallAU/plex-exporter/internal/plex"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+const namespace = "plex"
+
+// Config selects which parts of Plex are scraped.
+type Config struct {
+	// Timeout bounds a whole scrape, across every request made to Plex.
+	Timeout time.Duration
+
+	Library    bool
+	Sessions   bool
+	Resources  bool
+	Activities bool
+
+	// SessionsByUser adds a "user" label to plex_sessions. Cardinality grows
+	// with the number of users who stream at the same time.
+	SessionsByUser bool
+
+	// LibraryConcurrency limits parallel item-count requests. Defaults to 4.
+	LibraryConcurrency int
+}
+
+// subcollector gathers one group of metrics. It returns all of its metrics or
+// an error, never a partial set.
+type subcollector struct {
+	name    string
+	collect func(ctx context.Context) ([]prometheus.Metric, error)
+}
+
+// Collector implements prometheus.Collector for one Plex server.
+type Collector struct {
+	client *plex.Client
+	cfg    Config
+	logger *slog.Logger
+	subs   []subcollector
+
+	up                     *prometheus.Desc
+	serverInfo             *prometheus.Desc
+	plexPass               *prometheus.Desc
+	transcoderVideoStreams *prometheus.Desc
+	scrapeSuccess          *prometheus.Desc
+	scrapeDuration         *prometheus.Desc
+
+	libraryItems       *prometheus.Desc
+	libraryRefreshing  *prometheus.Desc
+	libraryLastScanned *prometheus.Desc
+
+	sessionsActive    *prometheus.Desc
+	sessions          *prometheus.Desc
+	sessionsBandwidth *prometheus.Desc
+
+	hostCPU    *prometheus.Desc
+	processCPU *prometheus.Desc
+	hostMem    *prometheus.Desc
+	processMem *prometheus.Desc
+
+	activitiesActive *prometheus.Desc
+	activities       *prometheus.Desc
+}
+
+// New returns a Collector for the server behind client.
+func New(client *plex.Client, cfg Config, logger *slog.Logger) *Collector {
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 10 * time.Second
+	}
+	if cfg.LibraryConcurrency <= 0 {
+		cfg.LibraryConcurrency = 4
+	}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	libLabels := []string{"section_id", "library", "library_type"}
+	sessionLabels := []string{"media_type", "state", "decision", "location"}
+	if cfg.SessionsByUser {
+		sessionLabels = append(sessionLabels, "user")
+	}
+
+	c := &Collector{
+		client: client,
+		cfg:    cfg,
+		logger: logger,
+
+		up: desc("up", "Whether the Plex Media Server answered the last scrape (1) or not (0).", nil),
+		serverInfo: desc("server_info", "Plex Media Server identity. Always 1.",
+			[]string{"server_name", "machine_id", "version", "platform", "platform_version"}),
+		plexPass:               desc("server_plex_pass", "Whether the server owner has an active Plex Pass subscription.", nil),
+		transcoderVideoStreams: desc("transcoder_active_video_sessions", "Video transcodes currently running, as reported by the server.", nil),
+		scrapeSuccess:          desc("scrape_collector_success", "Whether a collector succeeded on the last scrape.", []string{"collector"}),
+		scrapeDuration:         desc("scrape_collector_duration_seconds", "How long a collector took on the last scrape.", []string{"collector"}),
+
+		libraryItems: desc("library_items", "Number of items in a library, by item type.",
+			append(append([]string{}, libLabels...), "item_type")),
+		libraryRefreshing:  desc("library_refreshing", "Whether a library is being scanned or refreshed.", libLabels),
+		libraryLastScanned: desc("library_last_scanned_timestamp_seconds", "Unix time a library was last scanned.", libLabels),
+
+		sessionsActive: desc("sessions_active", "Number of active playback sessions.", nil),
+		sessions: desc("sessions", "Active playback sessions by media type, player state, stream decision and network location.",
+			sessionLabels),
+		sessionsBandwidth: desc("sessions_bandwidth_bytes_per_second", "Bandwidth used by active sessions, by network location.",
+			[]string{"location"}),
+
+		hostCPU:    desc("host_cpu_utilization_ratio", "Host CPU utilization (0-1), from the server's latest resource sample.", nil),
+		processCPU: desc("process_cpu_utilization_ratio", "Plex process CPU utilization (0-1), from the server's latest resource sample.", nil),
+		hostMem:    desc("host_memory_utilization_ratio", "Host memory utilization (0-1), from the server's latest resource sample.", nil),
+		processMem: desc("process_memory_utilization_ratio", "Plex process memory utilization (0-1), from the server's latest resource sample.", nil),
+
+		activitiesActive: desc("activities_active", "Number of running background activities.", nil),
+		activities:       desc("activities", "Running background activities by type.", []string{"type"}),
+	}
+
+	if cfg.Library {
+		c.subs = append(c.subs, subcollector{"library", c.collectLibrary})
+	}
+	if cfg.Sessions {
+		c.subs = append(c.subs, subcollector{"sessions", c.collectSessions})
+	}
+	if cfg.Resources {
+		c.subs = append(c.subs, subcollector{"resources", c.collectResources})
+	}
+	if cfg.Activities {
+		c.subs = append(c.subs, subcollector{"activities", c.collectActivities})
+	}
+	return c
+}
+
+func desc(name, help string, labels []string) *prometheus.Desc {
+	return prometheus.NewDesc(prometheus.BuildFQName(namespace, "", name), help, labels, nil)
+}
+
+// Describe implements prometheus.Collector.
+func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{
+		c.up, c.serverInfo, c.plexPass, c.transcoderVideoStreams, c.scrapeSuccess, c.scrapeDuration,
+		c.libraryItems, c.libraryRefreshing, c.libraryLastScanned,
+		c.sessionsActive, c.sessions, c.sessionsBandwidth,
+		c.hostCPU, c.processCPU, c.hostMem, c.processMem,
+		c.activitiesActive, c.activities,
+	} {
+		ch <- d
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.Timeout)
+	defer cancel()
+
+	info, err := c.client.ServerInfo(ctx)
+	if err != nil {
+		c.logger.Error("Plex server unreachable", "err", err)
+		ch <- gauge(c.up, 0)
+		return
+	}
+	ch <- gauge(c.up, 1)
+	ch <- gauge(c.serverInfo, 1, info.FriendlyName, info.MachineIdentifier, info.Version, info.Platform, info.PlatformVersion)
+	ch <- gauge(c.plexPass, boolFloat(bool(info.MyPlexSubscription)))
+	ch <- gauge(c.transcoderVideoStreams, float64(info.TranscoderActiveVideoSessions))
+
+	var wg sync.WaitGroup
+	for _, sub := range c.subs {
+		wg.Go(func() {
+			start := time.Now()
+			metrics, err := sub.collect(ctx)
+			ch <- gauge(c.scrapeDuration, time.Since(start).Seconds(), sub.name)
+			if err != nil {
+				c.logger.Warn("collector failed", "collector", sub.name, "err", err)
+				ch <- gauge(c.scrapeSuccess, 0, sub.name)
+				return
+			}
+			ch <- gauge(c.scrapeSuccess, 1, sub.name)
+			for _, m := range metrics {
+				ch <- m
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// itemType is one kind of item counted within a library.
+type itemType struct {
+	name     string
+	plexType int
+}
+
+// libraryItemTypes lists what to count for each library type. Libraries of
+// other types are counted by their top-level items.
+var libraryItemTypes = map[string][]itemType{
+	"movie":  {{"movie", plex.TypeMovie}},
+	"show":   {{"show", plex.TypeShow}, {"season", plex.TypeSeason}, {"episode", plex.TypeEpisode}},
+	"artist": {{"artist", plex.TypeArtist}, {"album", plex.TypeAlbum}, {"track", plex.TypeTrack}},
+	"photo":  {{"photo", plex.TypePhoto}},
+}
+
+func (c *Collector) collectLibrary(ctx context.Context) ([]prometheus.Metric, error) {
+	sections, err := c.client.LibrarySections(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		metrics  []prometheus.Metric // written only by this goroutine
+		mu       sync.Mutex          // guards counts and firstErr
+		counts   []prometheus.Metric
+		firstErr error
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, c.cfg.LibraryConcurrency)
+	)
+	for _, s := range sections {
+		labels := []string{s.Key, s.Title, s.Type}
+		metrics = append(metrics, gauge(c.libraryRefreshing, boolFloat(bool(s.Refreshing)), labels...))
+		if s.ScannedAt > 0 {
+			metrics = append(metrics, gauge(c.libraryLastScanned, float64(s.ScannedAt), labels...))
+		}
+
+		types, ok := libraryItemTypes[s.Type]
+		if !ok {
+			types = []itemType{{s.Type, 0}}
+		}
+		for _, t := range types {
+			wg.Go(func() {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					mu.Lock()
+					firstErr = cmpErr(firstErr, ctx.Err())
+					mu.Unlock()
+					return
+				}
+				n, err := c.client.LibraryItemCount(ctx, s.Key, t.plexType)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					firstErr = cmpErr(firstErr, err)
+					return
+				}
+				counts = append(counts, gauge(c.libraryItems, float64(n), s.Key, s.Title, s.Type, t.name))
+			})
+		}
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return append(metrics, counts...), nil
+}
+
+func cmpErr(existing, err error) error {
+	if existing != nil {
+		return existing
+	}
+	return err
+}
+
+// streamDecision classifies how the server is delivering a session.
+func streamDecision(s plex.Session) string {
+	t := s.TranscodeSession
+	if t == nil {
+		return "direct_play"
+	}
+	if t.VideoDecision == "transcode" || t.AudioDecision == "transcode" {
+		return "transcode"
+	}
+	return "direct_stream"
+}
+
+// sessionLocation returns "lan" or "wan" for a session.
+func sessionLocation(s plex.Session) string {
+	switch s.Session.Location {
+	case "lan", "wan":
+		return s.Session.Location
+	}
+	if s.Player.Local {
+		return "lan"
+	}
+	return "wan"
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	return s
+}
+
+func (c *Collector) collectSessions(ctx context.Context) ([]prometheus.Metric, error) {
+	sessions, err := c.client.Sessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	type key struct{ mediaType, state, decision, location, user string }
+	counts := map[key]int{}
+	bandwidth := map[string]float64{"lan": 0, "wan": 0}
+	for _, s := range sessions {
+		k := key{
+			mediaType: orUnknown(s.Type),
+			state:     orUnknown(s.Player.State),
+			decision:  streamDecision(s),
+			location:  sessionLocation(s),
+		}
+		if c.cfg.SessionsByUser {
+			k.user = orUnknown(s.User.Title)
+		}
+		counts[k]++
+		bandwidth[k.location] += float64(s.Session.Bandwidth) * 125 // Plex reports kbit/s; 1 kbit/s = 125 B/s
+	}
+
+	metrics := []prometheus.Metric{gauge(c.sessionsActive, float64(len(sessions)))}
+	for k, n := range counts {
+		labels := []string{k.mediaType, k.state, k.decision, k.location}
+		if c.cfg.SessionsByUser {
+			labels = append(labels, k.user)
+		}
+		metrics = append(metrics, gauge(c.sessions, float64(n), labels...))
+	}
+	for loc, bps := range bandwidth {
+		metrics = append(metrics, gauge(c.sessionsBandwidth, bps, loc))
+	}
+	return metrics, nil
+}
+
+func (c *Collector) collectResources(ctx context.Context) ([]prometheus.Metric, error) {
+	stats, err := c.client.ResourceStats(ctx)
+	if err != nil || stats == nil {
+		return nil, err
+	}
+	return []prometheus.Metric{
+		gauge(c.hostCPU, float64(stats.HostCPUUtilization)/100),
+		gauge(c.processCPU, float64(stats.ProcessCPUUtilization)/100),
+		gauge(c.hostMem, float64(stats.HostMemoryUtilization)/100),
+		gauge(c.processMem, float64(stats.ProcessMemoryUtilization)/100),
+	}, nil
+}
+
+func (c *Collector) collectActivities(ctx context.Context) ([]prometheus.Metric, error) {
+	acts, err := c.client.Activities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, a := range acts {
+		counts[orUnknown(a.Type)]++
+	}
+	types := make([]string, 0, len(counts))
+	for t := range counts {
+		types = append(types, t)
+	}
+	sort.Strings(types)
+
+	metrics := []prometheus.Metric{gauge(c.activitiesActive, float64(len(acts)))}
+	for _, t := range types {
+		metrics = append(metrics, gauge(c.activities, float64(counts[t]), t))
+	}
+	return metrics, nil
+}
+
+func gauge(d *prometheus.Desc, v float64, labels ...string) prometheus.Metric {
+	return prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
+}
+
+func boolFloat(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
