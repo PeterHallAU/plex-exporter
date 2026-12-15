@@ -310,3 +310,80 @@ func TestLibraryCollectionsAcceptsMetadataOrDirectory(t *testing.T) {
 		t.Errorf("collections = %+v", cols)
 	}
 }
+
+func TestHistoryRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status/sessions/history/all" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		// The filter must reach Plex as viewedAt>=since.
+		if !strings.Contains(r.URL.RawQuery, "viewedAt%3E=1700000000") {
+			t.Errorf("query %q lacks the viewedAt filter", r.URL.RawQuery)
+		}
+		if r.URL.Query().Get("sort") != "viewedAt:desc" {
+			t.Errorf("sort = %q", r.URL.Query().Get("sort"))
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"size":2,"totalSize":2,"Metadata":[
+			{"ratingKey":"1","viewedAt":1700000100,"accountID":1},{"ratingKey":"2","viewedAt":"1700000050","accountID":"2"}]}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	var got []HistoryEntry
+	err := c.History(context.Background(), 1700000000, func(rows []HistoryEntry) error {
+		got = append(got, rows...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].ViewedAt != 1700000050 || got[1].AccountID != 2 {
+		t.Errorf("history = %+v", got)
+	}
+}
+
+func TestBandwidthSamples(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/statistics/bandwidth" || r.URL.Query().Get("timespan") != "6" {
+			t.Errorf("request = %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"StatisticsBandwidth":[
+			{"accountID":1,"deviceID":2,"timespan":6,"at":100,"lan":true,"bytes":"1234"}]}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	samples, err := c.BandwidthSamples(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 1 || samples[0].Bytes != 1234 || !samples[0].Lan || samples[0].DeviceID != 2 {
+		t.Errorf("samples = %+v", samples)
+	}
+}
+
+func TestUpdateStatusIsReadOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the status is read: /updater/check would make Plex check or download.
+		if r.Method != http.MethodGet || r.URL.Path != "/updater/status" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"checkedAt":"1734390000","Release":[{"version":"1.2.3","state":"notify"}]}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(srv.URL, "", "", nil)
+	st, err := c.UpdateStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CheckedAt != 1734390000 || len(st.Releases) != 1 || st.Releases[0].Version != "1.2.3" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestSessionKey(t *testing.T) {
+	if k := (Session{SessionKey: "7", Session: SessionDetail{ID: "abc"}}).Key(); k != "abc" {
+		t.Errorf("Key() = %q, want the Session id", k)
+	}
+	if k := (Session{SessionKey: "7"}).Key(); k != "7" {
+		t.Errorf("Key() = %q, want the sessionKey fallback", k)
+	}
+}

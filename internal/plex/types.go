@@ -115,13 +115,30 @@ type LibrarySection struct {
 
 // Session is one active playback returned by GET /status/sessions.
 type Session struct {
-	Type             string            `json:"type"`
-	Title            string            `json:"title"`
-	GrandparentTitle string            `json:"grandparentTitle"`
-	User             SessionUser       `json:"User"`
-	Player           SessionPlayer     `json:"Player"`
-	Session          SessionDetail     `json:"Session"`
-	TranscodeSession *TranscodeSession `json:"TranscodeSession"`
+	SessionKey          string            `json:"sessionKey"`
+	RatingKey           string            `json:"ratingKey"`
+	Type                string            `json:"type"`
+	Title               string            `json:"title"`
+	GrandparentTitle    string            `json:"grandparentTitle"` // show or artist
+	ParentIndex         Int               `json:"parentIndex"`      // season number
+	Index               Int               `json:"index"`            // episode number
+	LibrarySectionID    string            `json:"librarySectionID"`
+	LibrarySectionTitle string            `json:"librarySectionTitle"`
+	Duration            Int               `json:"duration"`   // milliseconds
+	ViewOffset          Int               `json:"viewOffset"` // milliseconds played so far
+	User                SessionUser       `json:"User"`
+	Player              SessionPlayer     `json:"Player"`
+	Session             SessionDetail     `json:"Session"`
+	Media               []Media           `json:"Media"`
+	TranscodeSession    *TranscodeSession `json:"TranscodeSession"`
+}
+
+// Key identifies a session for as long as it lasts.
+func (s Session) Key() string {
+	if s.Session.ID != "" {
+		return s.Session.ID
+	}
+	return s.SessionKey
 }
 
 // SessionUser identifies who is watching.
@@ -132,7 +149,8 @@ type SessionUser struct {
 
 // SessionPlayer describes the client device.
 type SessionPlayer struct {
-	State    string `json:"state"`
+	Title    string `json:"title"` // device name, e.g. "Living Room TV"
+	State    string `json:"state"` // "playing", "paused" or "buffering"
 	Product  string `json:"product"`
 	Platform string `json:"platform"`
 	Local    Bool   `json:"local"`
@@ -146,10 +164,19 @@ type SessionDetail struct {
 }
 
 // TranscodeSession is present when the server is transcoding or remuxing a stream.
+// Decisions are "transcode", "copy" (remux), "burn" (subtitles only) or empty.
 type TranscodeSession struct {
-	VideoDecision string `json:"videoDecision"` // "transcode", "copy" or empty
-	AudioDecision string `json:"audioDecision"`
-	Throttled     Bool   `json:"throttled"`
+	VideoDecision       string `json:"videoDecision"`
+	AudioDecision       string `json:"audioDecision"`
+	SubtitleDecision    string `json:"subtitleDecision"`
+	SourceVideoCodec    string `json:"sourceVideoCodec"`
+	VideoCodec          string `json:"videoCodec"` // target codec
+	SourceAudioCodec    string `json:"sourceAudioCodec"`
+	AudioCodec          string `json:"audioCodec"`
+	TranscodeHwDecoding string `json:"transcodeHwDecoding"` // hardware decoder in use, e.g. "vaapi"; empty for software
+	TranscodeHwEncoding string `json:"transcodeHwEncoding"` // hardware encoder in use; empty for software
+	Speed               Float  `json:"speed"`               // transcode speed as a multiple of real time
+	Throttled           Bool   `json:"throttled"`
 }
 
 // ResourceStats is one sample from GET /statistics/resources.
@@ -204,6 +231,7 @@ type Item struct {
 type Media struct {
 	VideoResolution string `json:"videoResolution"` // e.g. "4k", "1080", "720", "sd"
 	VideoCodec      string `json:"videoCodec"`
+	Bitrate         Int    `json:"bitrate"`  // kilobits per second
 	Duration        Int    `json:"duration"` // milliseconds
 	Part            []Part `json:"Part"`
 }
@@ -211,4 +239,34 @@ type Media struct {
 // Part is one file of a media version.
 type Part struct {
 	Size Int `json:"size"` // bytes
+}
+
+// BandwidthSample is one entry from GET /statistics/bandwidth: the bytes one
+// device sent or received during the sample's timespan, ending at At.
+type BandwidthSample struct {
+	AccountID Int  `json:"accountID"`
+	DeviceID  Int  `json:"deviceID"`
+	At        Int  `json:"at"`
+	Lan       Bool `json:"lan"`
+	Bytes     Int  `json:"bytes"`
+}
+
+// UpdateStatus is the server's view of available updates, from GET /updater/status.
+type UpdateStatus struct {
+	CheckedAt Int             `json:"checkedAt"`
+	Releases  []UpdateRelease `json:"Release"`
+}
+
+// UpdateRelease is one Plex Media Server release offered as an update.
+type UpdateRelease struct {
+	Version string `json:"version"`
+	State   string `json:"state"`
+}
+
+// HistoryEntry is one play from the server's watch history.
+type HistoryEntry struct {
+	RatingKey        string `json:"ratingKey"`
+	ViewedAt         Int    `json:"viewedAt"`
+	AccountID        Int    `json:"accountID"`
+	LibrarySectionID string `json:"librarySectionID"`
 }

@@ -260,34 +260,76 @@ func (c *Client) LibraryTags(ctx context.Context, sectionKey, tag string) ([]Tag
 // LibraryItems lists every item of plexType in a library, a page at a time,
 // calling fn with each page. It stops at the first error fn returns.
 func (c *Client) LibraryItems(ctx context.Context, sectionKey string, plexType int, fn func([]Item) error) error {
-	path := sectionPath(sectionKey, "/all")
+	q := url.Values{}
+	if plexType > 0 {
+		q.Set("type", strconv.Itoa(plexType))
+	}
+	return paginate(ctx, c, sectionPath(sectionKey, "/all"), q, fn)
+}
+
+// History lists every play recorded since the given Unix time, by any
+// account, newest first, a page at a time. It needs the server owner's token.
+func (c *Client) History(ctx context.Context, since int64, fn func([]HistoryEntry) error) error {
+	q := url.Values{}
+	q.Set("sort", "viewedAt:desc")
+	q.Set("viewedAt>", strconv.FormatInt(since, 10)) // encodes as viewedAt%3E=since, Plex's ">=" filter
+	return paginate(ctx, c, "/status/sessions/history/all", q, fn)
+}
+
+// paginate fetches path page by page, passing each page's Metadata to fn,
+// until the container's total size is reached or a page comes back short.
+func paginate[T any](ctx context.Context, c *Client, path string, base url.Values, fn func([]T) error) error {
 	for start := 0; ; {
 		q := url.Values{}
+		for k, v := range base {
+			q[k] = v
+		}
 		q.Set("X-Plex-Container-Start", strconv.Itoa(start))
 		q.Set("X-Plex-Container-Size", strconv.Itoa(c.pageSize))
-		if plexType > 0 {
-			q.Set("type", strconv.Itoa(plexType))
-		}
 		var env envelope[struct {
-			TotalSize *Int   `json:"totalSize"`
-			Metadata  []Item `json:"Metadata"`
+			TotalSize *Int `json:"totalSize"`
+			Metadata  []T  `json:"Metadata"`
 		}]
 		hdr, err := c.get(ctx, path, q, &env)
 		if err != nil {
 			return err
 		}
-		items := env.MediaContainer.Metadata
-		if len(items) > 0 {
-			if err := fn(items); err != nil {
+		page := env.MediaContainer.Metadata
+		if len(page) > 0 {
+			if err := fn(page); err != nil {
 				return err
 			}
 		}
-		start += len(items)
+		start += len(page)
 		total, known := totalSize(env.MediaContainer.TotalSize, hdr)
-		if len(items) == 0 || (known && int64(start) >= total) || (!known && len(items) < c.pageSize) {
+		if len(page) == 0 || (known && int64(start) >= total) || (!known && len(page) < c.pageSize) {
 			return nil
 		}
 	}
+}
+
+// BandwidthSamples returns the server's recent per-device traffic samples, at
+// the finest resolution Plex keeps. It needs Plex Pass and the owner's token.
+func (c *Client) BandwidthSamples(ctx context.Context) ([]BandwidthSample, error) {
+	q := url.Values{}
+	q.Set("timespan", "6") // 6 = seconds resolution
+	var env envelope[struct {
+		StatisticsBandwidth []BandwidthSample `json:"StatisticsBandwidth"`
+	}]
+	if _, err := c.get(ctx, "/statistics/bandwidth", q, &env); err != nil {
+		return nil, err
+	}
+	return env.MediaContainer.StatisticsBandwidth, nil
+}
+
+// UpdateStatus reports the update the server last found, without asking it
+// to check again or to download anything.
+func (c *Client) UpdateStatus(ctx context.Context) (*UpdateStatus, error) {
+	var env envelope[UpdateStatus]
+	if _, err := c.get(ctx, "/updater/status", nil, &env); err != nil {
+		return nil, err
+	}
+	return &env.MediaContainer, nil
 }
 
 // Sessions lists active playback sessions.
