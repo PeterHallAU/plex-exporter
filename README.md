@@ -37,7 +37,7 @@ Tags are the release version (`0.1.0`), its minor series (`0.1`) and `latest`. F
 ```yaml
 services:
   plex-exporter:
-    image: ghcr.io/peterhallau/plex-exporter:latest
+    image: ghcr.io/peterhallau/plex-exporter:latest  # pin a version, e.g. 0.1.0, for long-running use
     restart: unless-stopped
     ports:
       - "10065:10065"
