@@ -1,0 +1,5 @@
+{"MediaContainer":{"size":3,"Activity":[
+  {"uuid":"a","type":"library.update.section","title":"Scanning Movies","progress":50},
+  {"uuid":"b","type":"library.update.section","title":"Scanning TV","progress":10},
+  {"uuid":"c","type":"media.generate.bif","title":"Generating previews","progress":"3"}
+]}}

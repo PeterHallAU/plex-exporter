@@ -1,0 +1,4 @@
+{"MediaContainer":{"size":2,"StatisticsResources":[
+  {"timespan":6,"at":1734200006,"hostCpuUtilization":12.5,"processCpuUtilization":3.25,"hostMemoryUtilization":51.0,"processMemoryUtilization":5.5},
+  {"timespan":6,"at":1734200000,"hostCpuUtilization":10.5,"processCpuUtilization":2.0,"hostMemoryUtilization":50.0,"processMemoryUtilization":5.0}
+]}}

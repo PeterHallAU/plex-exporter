@@ -1,0 +1,4 @@
+{"MediaContainer":{"size":2,"StatisticsBandwidth":[
+  {"accountID":1,"deviceID":5,"timespan":6,"at":1734399990,"lan":true,"bytes":1000},
+  {"accountID":2,"deviceID":6,"timespan":6,"at":1734399990,"lan":false,"bytes":500}
+]}}
