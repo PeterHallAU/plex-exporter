@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes a multi-arch image to GitHub Container Registry when a version tag
-# such as v1.2.3 is pushed. Tests must pass first.
+# such as v1.2.3 is pushed, then creates a GitHub Release. Tests must pass first.
 
 on:
   push:
@@ -56,3 +56,21 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+
+  # Creates the GitHub Release once the image is published, with notes
+  # generated from the pull requests merged since the previous tag.
+  github-release:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: >-
+          gh release create "$TAG"
+          --repo "$GITHUB_REPOSITORY"
+          --verify-tag
+          --generate-notes
+          --title "$TAG"

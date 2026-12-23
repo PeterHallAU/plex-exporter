@@ -22,7 +22,7 @@ internal/collector/            prometheus.Collector implementation
   testdata/*.json              Plex API fixtures served by the fake server in tests
 examples/grafana/              Grafana dashboard (generated JSON; every metric it uses must exist)
 examples/prometheus/           Example alert rules
-.github/workflows/             ci.yml (every push to main/dev, PRs); release.yml (v* tags → ghcr.io image)
+.github/workflows/             ci.yml (every push to main/dev, PRs); release.yml (v* tags → ghcr.io image and GitHub Release)
 ```
 
 ## Commands

@@ -302,7 +302,7 @@ make docker   # builds the container image
 
 ### Releasing
 
-Push a tag such as `v1.2.3`. The release workflow runs the tests, then builds the image for amd64 and arm64 and pushes it to `ghcr.io/peterhallau/plex-exporter`. GitHub makes a new package private; to let others pull it, open the package's settings on GitHub and change its visibility to public.
+Push a tag such as `v1.2.3`. The release workflow runs the tests, then builds the image for amd64 and arm64 and pushes it to `ghcr.io/peterhallau/plex-exporter`. It then creates a GitHub Release with notes generated from the pull requests merged since the previous tag; edit them on GitHub to call out breaking changes. GitHub makes a new package private; to let others pull it, open the package's settings on GitHub and change its visibility to public.
 
 See [AGENTS.md](AGENTS.md) for the project layout and conventions.
 
